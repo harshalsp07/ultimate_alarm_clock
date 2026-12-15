@@ -1,5 +1,6 @@
 package com.ccextractor.ultimate_alarm_clock
 
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.ExpiredAlarmOccurrenceException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -411,5 +412,68 @@ class GetLatestAlarmTest {
     @Test(expected = IllegalArgumentException::class)
     fun getDaysUntilNextAlarmRejectsNonBinaryCharacters() {
         getDaysUntilNextAlarm("000000a", 0)
+    }
+
+    @Test
+    fun bootRetryAdvancesRepeatingSharedAlarmWhenOccurrenceExpiresDuringScheduling() {
+        val today0800 = cal(2026, 12, 7, 8, 0).timeInMillis
+        val tomorrow0800 = cal(2026, 12, 8, 8, 0).timeInMillis
+        val beforeExpiry = cal(2026, 12, 7, 7, 59, 59).apply {
+            set(Calendar.MILLISECOND, 999)
+        }
+        val afterExpiry = cal(2026, 12, 7, 8, 0, 0).apply {
+            set(Calendar.MILLISECOND, 1)
+        }
+        var clockCall = 0
+        var scheduleCall = 0
+
+        val restored = scheduleSharedAlarmWithExpiryRetry(
+            sharedAlarmTime = "08:00",
+            triggerAtMillis = today0800,
+            repeatDays = "1111111",
+            nowProvider = {
+                if (clockCall++ == 0) beforeExpiry else afterExpiry
+            }
+        ) { _, scheduledTriggerAtMillis ->
+            scheduleCall++
+            if (scheduledTriggerAtMillis == today0800) {
+                throw ExpiredAlarmOccurrenceException()
+            }
+            scheduledTriggerAtMillis
+        }
+
+        assertEquals(2, scheduleCall)
+        assertEquals(tomorrow0800, restored)
+    }
+
+    @Test
+    fun bootRetryRejectsDateSpecificSharedAlarmWhenOccurrenceExpiresDuringScheduling() {
+        val today0800 = cal(2026, 12, 7, 8, 0).timeInMillis
+        val beforeExpiry = cal(2026, 12, 7, 7, 59, 59).apply {
+            set(Calendar.MILLISECOND, 999)
+        }
+        val afterExpiry = cal(2026, 12, 7, 8, 0, 0).apply {
+            set(Calendar.MILLISECOND, 1)
+        }
+        var clockCall = 0
+        var scheduleCall = 0
+
+        val restored = scheduleSharedAlarmWithExpiryRetry(
+            sharedAlarmTime = "08:00",
+            triggerAtMillis = today0800,
+            repeatDays = "0000000",
+            nowProvider = {
+                if (clockCall++ == 0) beforeExpiry else afterExpiry
+            }
+        ) { _, scheduledTriggerAtMillis ->
+            scheduleCall++
+            if (scheduledTriggerAtMillis <= afterExpiry.timeInMillis) {
+                throw ExpiredAlarmOccurrenceException()
+            }
+            scheduledTriggerAtMillis
+        }
+
+        assertEquals(1, scheduleCall)
+        assertNull(restored)
     }
 }

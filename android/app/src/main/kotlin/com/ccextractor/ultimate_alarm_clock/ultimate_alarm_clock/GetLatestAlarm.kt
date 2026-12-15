@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import android.app.AlarmManager
 import android.app.PendingIntent
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.ExpiredAlarmOccurrenceException
 import java.text.SimpleDateFormat
 import java.time.Duration
 import java.time.LocalTime
@@ -228,6 +229,34 @@ internal fun computeSharedAlarmIntervalMillis(
         return todayDiff
     }
     return getTimeDifferenceForDaysAhead(sharedAlarmTime, 1, nowCalendar)
+}
+
+internal fun scheduleSharedAlarmWithExpiryRetry(
+    sharedAlarmTime: String,
+    triggerAtMillis: Long,
+    repeatDays: String,
+    nowProvider: () -> Calendar = { Calendar.getInstance() },
+    schedule: (intervalMillis: Long, scheduledTriggerAtMillis: Long) -> Long
+): Long? {
+    repeat(2) { attempt ->
+        val now = nowProvider()
+        val intervalToAlarm = computeSharedAlarmIntervalMillis(
+            sharedAlarmTime = sharedAlarmTime,
+            triggerAtMillis = triggerAtMillis,
+            nowCalendar = now,
+            allowNextDayFallback = true,
+            repeatDays = repeatDays
+        )
+        if (intervalToAlarm <= 0L) {
+            return null
+        }
+        try {
+            return schedule(intervalToAlarm, now.timeInMillis + intervalToAlarm)
+        } catch (e: ExpiredAlarmOccurrenceException) {
+            if (attempt == 1) throw e
+        }
+    }
+    return null
 }
 
 fun getTimeDifferenceInMillis(timeString: String): Long {

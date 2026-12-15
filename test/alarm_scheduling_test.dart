@@ -1564,5 +1564,116 @@ void main() {
       expect(localSecond.date, localFirst.date);
       expect(localSecond.days, localFirst.days);
     });
+
+    test(
+      'converts full schedule when switching target timezones and keeps '
+      'same-day control unchanged',
+      () {
+        const monOnly = [true, false, false, false, false, false, false];
+        const sunOnly = [false, false, false, false, false, false, true];
+
+        final inLondon =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: DateTime(2026, 12, 7, 1, 30),
+          date: DateTime(2026, 12, 7),
+          days: monOnly,
+          fromTimezoneId: 'Asia/Kolkata',
+          toTimezoneId: 'Europe/London',
+        );
+        expect(inLondon.time, DateTime(2026, 12, 6, 20, 0));
+        expect(inLondon.date, DateTime(2026, 12, 6));
+        expect(inLondon.days, sunOnly);
+
+        final inNewYork =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: inLondon.time,
+          date: inLondon.date,
+          days: inLondon.days,
+          fromTimezoneId: 'Europe/London',
+          toTimezoneId: 'America/New_York',
+        );
+        expect(inNewYork.time, DateTime(2026, 12, 6, 15, 0));
+        expect(inNewYork.date, DateTime(2026, 12, 6));
+        expect(inNewYork.days, sunOnly);
+
+        final savedLocal =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: inNewYork.time,
+          date: inNewYork.date,
+          days: inNewYork.days,
+          fromTimezoneId: 'America/New_York',
+          toTimezoneId: 'Asia/Kolkata',
+        );
+        expect(savedLocal.time, DateTime(2026, 12, 7, 1, 30));
+        expect(savedLocal.date, DateTime(2026, 12, 7));
+        expect(savedLocal.days, monOnly);
+
+        final sameDayControl =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: DateTime(2026, 12, 7, 12, 0),
+          date: DateTime(2026, 12, 7),
+          days: monOnly,
+          fromTimezoneId: 'Asia/Kolkata',
+          toTimezoneId: 'Europe/London',
+        );
+        expect(sameDayControl.time, DateTime(2026, 12, 7, 6, 30));
+        expect(sameDayControl.date, DateTime(2026, 12, 7));
+        expect(sameDayControl.days, monOnly);
+      },
+    );
+
+    test(
+      'preserves ringOn local future-date check when target timezone falls on '
+      'previous day',
+      () {
+        const tueOnly = [false, true, false, false, false, false, false];
+        const monOnly = [true, false, false, false, false, false, false];
+        final kolkataNow = DateTime(2026, 12, 7, 0, 30);
+        final savedLocalDate = DateTime(2026, 12, 7);
+
+        expect(
+          AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+            ringOn: true,
+            days: tueOnly,
+            selectedDate: savedLocalDate,
+            now: kolkataNow,
+          ),
+          isTrue,
+        );
+        expect(
+          AddOrUpdateAlarmController.resolveInitialIsFutureDate(
+            ringOn: false,
+            days: tueOnly,
+            selectedDate: DateTime(2026, 12, 11),
+            now: kolkataNow,
+          ),
+          isFalse,
+        );
+
+        final reopenedTarget =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: DateTime(2026, 12, 7, 1, 30),
+          date: savedLocalDate,
+          days: tueOnly,
+          fromTimezoneId: 'Asia/Kolkata',
+          toTimezoneId: 'Europe/London',
+        );
+        expect(reopenedTarget.time, DateTime(2026, 12, 6, 20, 0));
+        expect(reopenedTarget.date, DateTime(2026, 12, 6));
+        expect(reopenedTarget.days, monOnly);
+
+        final resavedLocal =
+            AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+          time: reopenedTarget.time,
+          date: reopenedTarget.date,
+          days: reopenedTarget.days,
+          fromTimezoneId: 'Europe/London',
+          toTimezoneId: 'Asia/Kolkata',
+        );
+        expect(resavedLocal.time, DateTime(2026, 12, 7, 1, 30));
+        expect(resavedLocal.date, savedLocalDate);
+        expect(resavedLocal.days, tueOnly);
+      },
+    );
   });
 }

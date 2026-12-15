@@ -266,34 +266,13 @@ class AddOrUpdateAlarmController extends GetxController {
           fromTimezoneId: deviceTimezoneId.value,
           toTimezoneId: selectedTimezoneId.value,
         );
-        if (Utils.tryParseAlarmDate(alarmRecord.value.alarmDate) != null) {
-          selectedDate.value = targetSchedule.date;
-        }
+        selectedDate.value = targetSchedule.date;
         repeatDays.value = targetSchedule.days;
         daysRepeating.value = Utils.getRepeatDays(repeatDays);
-        isFutureDate.value = resolveInitialIsFutureDate(
-          ringOn: alarmRecord.value.ringOn,
-          days: repeatDays,
-          selectedDate: selectedDate.value,
-        );
         if (alarmRecord.value.mainAlarmTime == null ||
             alarmRecord.value.mainAlarmTime!.isEmpty) {
           selectedTime.value = targetSchedule.time;
-          hours.value = selectedTime.value.hour;
-          minutes.value = selectedTime.value.minute;
-          if (settingsController.is24HrsEnabled.value == false) {
-            if (selectedTime.value.hour == 0) {
-              hours.value = 12;
-              meridiemIndex.value = 0;
-            } else if (selectedTime.value.hour == 12) {
-              meridiemIndex.value = 1;
-            } else if (selectedTime.value.hour > 12) {
-              hours.value = selectedTime.value.hour - 12;
-              meridiemIndex.value = 1;
-            } else {
-              meridiemIndex.value = 0;
-            }
-          }
+          _applyTimePickerDisplay(targetSchedule.time);
         }
       }
     }
@@ -315,24 +294,62 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  void _applyTimePickerDisplay(DateTime time) {
+    hours.value = time.hour;
+    minutes.value = time.minute;
+    if (settingsController.is24HrsEnabled.value == false) {
+      if (time.hour == 0) {
+        hours.value = 12;
+        meridiemIndex.value = 0;
+      } else if (time.hour == 12) {
+        meridiemIndex.value = 1;
+      } else if (time.hour > 12) {
+        hours.value = time.hour - 12;
+        meridiemIndex.value = 1;
+      } else {
+        meridiemIndex.value = 0;
+      }
+    }
+  }
+
   void toggleTimezone(bool enabled) {
-    isTimezoneEnabled.value = enabled;
+    if (isTimezoneEnabled.value == enabled) return;
     if (!enabled) {
+      final previousTimezoneId = selectedTimezoneId.value;
+      isTimezoneEnabled.value = false;
       selectedTimezoneId.value = deviceTimezoneId.value;
       targetTimezoneOffset.value = 0;
+      if (previousTimezoneId.isNotEmpty) {
+        convertLocalTimeToTargetTimezone(
+          fromTimezoneId: previousTimezoneId,
+          toTimezoneId: deviceTimezoneId.value,
+        );
+      }
     } else {
+      isTimezoneEnabled.value = true;
       updateTimezoneOffset();
       if (selectedTimezoneId.value.isNotEmpty) {
-        convertLocalTimeToTargetTimezone();
+        convertLocalTimeToTargetTimezone(
+          fromTimezoneId: deviceTimezoneId.value,
+          toTimezoneId: selectedTimezoneId.value,
+        );
       }
     }
     updateAlarmTimeForTimezone();
   }
 
   void selectTimezone(String timezoneId) {
+    final previousTimezoneId = selectedTimezoneId.value.isNotEmpty
+        ? selectedTimezoneId.value
+        : deviceTimezoneId.value;
     selectedTimezoneId.value = timezoneId;
     updateTimezoneOffset();
-    convertLocalTimeToTargetTimezone();
+    if (isTimezoneEnabled.value) {
+      convertLocalTimeToTargetTimezone(
+        fromTimezoneId: previousTimezoneId,
+        toTimezoneId: timezoneId,
+      );
+    }
     updateAlarmTimeForTimezone();
   }
 
@@ -342,83 +359,36 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
-  void convertLocalTimeToTargetTimezone() {
-    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) return;
-    
-    try {
-      // Get current selected time as local time
-      final localTime = TimeOfDay.fromDateTime(selectedTime.value);
-      final currentDate = selectedDate.value;
-      
-      // Get timezone locations
-      final localLocation = tz.getLocation(deviceTimezoneId.value);
-      final targetLocation = tz.getLocation(selectedTimezoneId.value);
-      
-      // Calculate the offset difference
-      final now = DateTime.now();
-      final localNow = tz.TZDateTime.now(localLocation);
-      final targetNow = tz.TZDateTime.now(targetLocation);
-      final offsetDifference = targetNow.timeZoneOffset.inMinutes - localNow.timeZoneOffset.inMinutes;
-      
-      // Convert the local time to target timezone by adding the offset
-      final localMinutes = localTime.hour * 60 + localTime.minute;
-      final targetMinutes = localMinutes + offsetDifference;
-      
-      // Handle day overflow/underflow
-      var targetHour = (targetMinutes ~/ 60) % 24;
-      var targetMinute = targetMinutes % 60;
-      
-      // Handle negative minutes
-      if (targetMinute < 0) {
-        targetMinute += 60;
-        targetHour -= 1;
-      }
-      
-      // Handle negative hours
-      if (targetHour < 0) {
-        targetHour += 24;
-      }
-      
-      // Debug output
-      print('🔧 TIMEZONE CONVERSION DEBUG:');
-      print('   Local Time Input: ${localTime.hour}:${localTime.minute}');
-      print('   Local TZ: ${deviceTimezoneId.value} (${localNow.timeZoneOffset})');
-      print('   Target TZ: ${selectedTimezoneId.value} (${targetNow.timeZoneOffset})');
-      print('   Offset Difference: $offsetDifference minutes');
-      print('   Target Time: $targetHour:$targetMinute');
-      
-      // Update selectedTime to show the converted time 
-      selectedTime.value = DateTime(
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetHour,
-        targetMinute,
-      );
-      
-      // Update the time picker display
-      hours.value = targetHour;
-      minutes.value = targetMinute;
-      
-      // Update meridiem for 12-hour format
-      if (settingsController.is24HrsEnabled.value == false) {
-        if (targetHour == 0) {
-          hours.value = 12;
-          meridiemIndex.value = 0;
-        } else if (targetHour == 12) {
-          meridiemIndex.value = 1;
-        } else if (targetHour > 12) {
-          hours.value = targetHour - 12;
-          meridiemIndex.value = 1;
-        } else {
-          meridiemIndex.value = 0;
-        }
-      }
-      
-    } catch (e) {
-      // If conversion fails, keep the original time
-      print('Error converting timezone: $e');
+  void convertLocalTimeToTargetTimezone({
+    String? fromTimezoneId,
+    String? toTimezoneId,
+  }) {
+    if (fromTimezoneId == null &&
+        toTimezoneId == null &&
+        (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty)) {
+      return;
     }
+
+    final sourceTimezone = fromTimezoneId ?? deviceTimezoneId.value;
+    final targetTimezone = toTimezoneId ?? selectedTimezoneId.value;
+    if (sourceTimezone.isEmpty ||
+        targetTimezone.isEmpty ||
+        sourceTimezone == targetTimezone) {
+      return;
+    }
+
+    final converted = convertScheduleBetweenTimezones(
+      time: selectedTime.value,
+      date: selectedDate.value,
+      days: repeatDays,
+      fromTimezoneId: sourceTimezone,
+      toTimezoneId: targetTimezone,
+    );
+    selectedTime.value = converted.time;
+    selectedDate.value = converted.date;
+    repeatDays.value = converted.days;
+    daysRepeating.value = Utils.getRepeatDays(repeatDays);
+    _applyTimePickerDisplay(converted.time);
   }
 
   static bool resolveInitialIsFutureDate({

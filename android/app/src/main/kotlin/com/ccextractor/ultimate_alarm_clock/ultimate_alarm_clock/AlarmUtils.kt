@@ -15,6 +15,8 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.Locale
 
+internal class ExpiredAlarmOccurrenceException : IllegalArgumentException("Alarm occurrence expired")
+
 object AlarmUtils {
     @SuppressLint("ScheduleExactAlarm")
     fun scheduleAlarm(
@@ -39,7 +41,9 @@ object AlarmUtils {
         
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            require(triggerAtMillis > System.currentTimeMillis()) { "Alarm occurrence expired" }
+            if (triggerAtMillis <= System.currentTimeMillis()) {
+                throw ExpiredAlarmOccurrenceException()
+            }
         
             Log.d("AlarmUtils", "Scheduling $alarmType alarm for ${Date(triggerAtMillis)} with ID: $alarmID")
         

@@ -16,7 +16,6 @@ import com.ccextractor.ultimate_alarm_clock.getLatestTimer
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
 import android.util.Log
-import java.util.Calendar
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -111,21 +110,7 @@ class BootReceiver : BroadcastReceiver() {
             
             Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
             
-            val now = Calendar.getInstance()
-            val intervalToAlarm = computeSharedAlarmIntervalMillis(
-                sharedAlarmTime = sharedAlarmTime,
-                triggerAtMillis = triggerAtMillis,
-                nowCalendar = now,
-                allowNextDayFallback = true,
-                repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
-            )
-            
-            if (intervalToAlarm <= 0) {
-                Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
-                clearSharedAlarmData(context)
-                return
-            }
-            
+            val repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
             val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
             val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
             val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
@@ -136,20 +121,31 @@ class BootReceiver : BroadcastReceiver() {
             
             Log.d("BootReceiver", "🔧 Rescheduling shared alarm with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
             
-            val restoredTrigger = AlarmUtils.scheduleAlarm(
-                context,
-                intervalToAlarm,
-                isActivityEnabled,
-                isLocationEnabled,
-                location,
-                locationConditionType,
-                isWeatherEnabled,
-                weatherTypes,
-                weatherConditionType,
-                true,
-                sharedAlarmId,
-                triggerAtMillis = now.timeInMillis + intervalToAlarm
-            )
+            val restoredTrigger = scheduleSharedAlarmWithExpiryRetry(
+                sharedAlarmTime = sharedAlarmTime,
+                triggerAtMillis = triggerAtMillis,
+                repeatDays = repeatDays
+            ) { intervalToAlarm, scheduledTriggerAtMillis ->
+                AlarmUtils.scheduleAlarm(
+                    context,
+                    intervalToAlarm,
+                    isActivityEnabled,
+                    isLocationEnabled,
+                    location,
+                    locationConditionType,
+                    isWeatherEnabled,
+                    weatherTypes,
+                    weatherConditionType,
+                    true,
+                    sharedAlarmId,
+                    triggerAtMillis = scheduledTriggerAtMillis
+                )
+            }
+            if (restoredTrigger == null) {
+                Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
+                clearSharedAlarmData(context)
+                return
+            }
             sharedPreferences.edit().putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger).apply()
             
             Log.d("BootReceiver", "✅ Successfully rescheduled shared alarm: $sharedAlarmTime")
