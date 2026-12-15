@@ -518,6 +518,7 @@ class MainActivity : FlutterActivity() {
         ) ?: return
         try {
             (getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(monitor)
+            monitor.cancel()
         } catch (e: SecurityException) {
             Log.e("MainActivity", "Could not cancel activity monitor", e)
         }

@@ -111,9 +111,11 @@ class BootReceiver : BroadcastReceiver() {
             
             Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
             
+            val now = Calendar.getInstance()
             val intervalToAlarm = computeSharedAlarmIntervalMillis(
                 sharedAlarmTime = sharedAlarmTime,
                 triggerAtMillis = triggerAtMillis,
+                nowCalendar = now,
                 allowNextDayFallback = true,
                 repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
             )
@@ -145,7 +147,8 @@ class BootReceiver : BroadcastReceiver() {
                 weatherTypes,
                 weatherConditionType,
                 true,
-                sharedAlarmId
+                sharedAlarmId,
+                triggerAtMillis = now.timeInMillis + intervalToAlarm
             )
             sharedPreferences.edit().putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger).apply()
             

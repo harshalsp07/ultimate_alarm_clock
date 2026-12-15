@@ -4,7 +4,6 @@ import 'package:ultimate_alarm_clock/app/data/providers/secure_storage_provider.
 import 'package:ultimate_alarm_clock/app/data/providers/isar_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../../data/models/alarm_model.dart';
@@ -88,6 +87,7 @@ class NotificationsController extends GetxController {
         if (next != null) {
           return 'Next shared alarm: ${DateFormat('EEE, MMM d, HH:mm').format(next)}';
         }
+        return 'Shared alarm accepted. No enabled shared alarms to schedule.';
       }
     } catch (e) {
       debugPrint('❌ Error scheduling accepted shared alarm: $e');

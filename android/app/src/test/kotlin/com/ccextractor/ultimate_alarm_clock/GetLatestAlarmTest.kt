@@ -39,6 +39,14 @@ class GetLatestAlarmTest {
         )?.second)
     }
 
+    @Test
+    fun sharedEditFallsBackToBaseDaysWhenBaseDateIsMalformed() {
+        val monday = cal(2026, 12, 7, 12, 0)
+        assertEquals("0010000" to 735L * 60000, editedSharedSchedule(
+            "00:15", "0100000", "not-a-date", true, 30, monday
+        ))
+    }
+
     private val utc: TimeZone = TimeZone.getTimeZone("UTC")
     private val newYork: TimeZone = TimeZone.getTimeZone("America/New_York")
 

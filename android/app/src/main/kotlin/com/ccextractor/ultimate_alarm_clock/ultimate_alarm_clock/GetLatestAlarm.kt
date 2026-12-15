@@ -173,14 +173,19 @@ internal fun editedSharedSchedule(
             timeZone = now.timeZone
             isLenient = false
         }
-        val calendar = now.clone() as Calendar
-        calendar.time = try {
-            format.parse(baseDate) ?: return null
+        val parsedDate = try {
+            format.parse(baseDate)
         } catch (_: java.text.ParseException) {
-            return null
+            null
         }
-        calendar.add(Calendar.DAY_OF_MONTH, shift)
-        format.format(calendar.time)
+        if (parsedDate == null) {
+            ""
+        } else {
+            val calendar = now.clone() as Calendar
+            calendar.time = parsedDate
+            calendar.add(Calendar.DAY_OF_MONTH, shift)
+            format.format(calendar.time)
+        }
     } else baseDate
     val interval = computeLocalAlarmIntervalMillis(time, days, date, if (ringOn) 1 else 0, now)
         ?: return null

@@ -564,13 +564,18 @@ class HomeController extends GetxController {
               now: now, isBlocked: isBlockedSharedAlarm)
           : await IsarDb.getLatestAlarm(genFakeAlarmModel(), true, now: now);
       if (!alarm.isEnabled || alarm.minutesSinceMidnight < 0) {
-        if (force || (shared && user != null)) {
+        if (force || !shared || user != null) {
           await alarmChannel.invokeMethod('cancelSpecificAlarm', {
             'isSharedAlarm': shared,
           });
           if (shared) {
+            lastScheduledAlarmId = null;
+            lastScheduledAlarmTime = null;
             lastScheduledAlarmOccurrence = null;
+            lastScheduledAlarmIsShared = null;
           } else {
+            lastScheduledLocalAlarmId = null;
+            lastScheduledLocalAlarmTime = null;
             lastScheduledLocalAlarmOccurrence = null;
           }
         }

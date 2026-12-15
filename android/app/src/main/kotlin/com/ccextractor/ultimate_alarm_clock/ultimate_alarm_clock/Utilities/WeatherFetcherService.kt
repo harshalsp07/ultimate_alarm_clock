@@ -12,7 +12,9 @@ import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.android.volley.DefaultRetryPolicy
@@ -36,6 +38,8 @@ class WeatherFetcherService() : Service() {
     private lateinit var displayManager: DisplayManager
 
     private val requestLock = Any()
+    private val stopHandler = Handler(Looper.getMainLooper())
+    private var pendingStopRunnable: Runnable? = null
     private var activeRequests = 0
     private var latestStartId = 0
 
@@ -62,6 +66,8 @@ class WeatherFetcherService() : Service() {
 
     private fun beginRequest(startId: Int) {
         synchronized(requestLock) {
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
             activeRequests++
             latestStartId = startId
         }
@@ -72,11 +78,33 @@ class WeatherFetcherService() : Service() {
         val stopId = synchronized(requestLock) {
             if (activeRequests > 0) activeRequests--
             if (activeRequests != 0) return
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
+            if (stopDelayMs > 0L) {
+                val id = latestStartId
+                val stopTask = object : Runnable {
+                    override fun run() {
+                        val shouldStop = synchronized(requestLock) {
+                            val valid = pendingStopRunnable === this &&
+                                activeRequests == 0 &&
+                                latestStartId == id
+                            if (pendingStopRunnable === this) {
+                                pendingStopRunnable = null
+                            }
+                            valid
+                        }
+                        if (shouldStop) {
+                            stopSelf(id)
+                        }
+                    }
+                }
+                pendingStopRunnable = stopTask
+                stopHandler.postDelayed(stopTask, stopDelayMs)
+                return
+            }
             latestStartId
         }
-        Timer().schedule(stopDelayMs) {
-            stopSelf(stopId)
-        }
+        stopSelf(stopId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -366,45 +394,55 @@ class WeatherFetcherService() : Service() {
     }
 
     private fun ringAlarm(logMessage: String, weatherRequest: WeatherRequest) {
-        val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
-        val flutterIntent = Intent(this@WeatherFetcherService, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            putExtra("initialRoute", "/")
-            putExtra("alarmRing", "true")
-            putExtra("isAlarm", "true")
-            if (weatherRequest.alarmID.isNotEmpty()) {
-                putExtra("alarmID", weatherRequest.alarmID)
+        try {
+            val flutterIntent = Intent(this@WeatherFetcherService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                putExtra("initialRoute", "/")
+                putExtra("alarmRing", "true")
+                putExtra("isAlarm", "true")
+                if (weatherRequest.alarmID.isNotEmpty()) {
+                    putExtra("alarmID", weatherRequest.alarmID)
+                }
+                if (weatherRequest.isSharedAlarm) {
+                    putExtra("isSharedAlarm", true)
+                }
             }
-            if (weatherRequest.isSharedAlarm) {
-                putExtra("isSharedAlarm", true)
+
+            // Start alarm immediately after weather evaluation
+            println("ANDROID STARTING APP")
+            this@WeatherFetcherService.startActivity(flutterIntent)
+            try {
+                val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
+                logdbHelper.insertLog(
+                    "Alarm is ringing. $logMessage",
+                    status = LogDatabaseHelper.Status.SUCCESS,
+                    type = LogDatabaseHelper.LogType.NORMAL,
+                    hasRung = 1
+                )
+            } catch (e: Exception) {
+                Log.e("WeatherFetcherService", "Failed to log weather alarm ring", e)
             }
+        } finally {
+            // Stop service after a short delay to ensure app launch
+            finishRequest(weatherRequest, stopDelayMs = 2000L)
         }
-
-        // Start alarm immediately after weather evaluation
-        println("ANDROID STARTING APP")
-        this@WeatherFetcherService.startActivity(flutterIntent)
-        logdbHelper.insertLog(
-            "Alarm is ringing. $logMessage",
-            status = LogDatabaseHelper.Status.SUCCESS,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 1
-        )
-
-        // Stop service after a short delay to ensure app launch
-        finishRequest(weatherRequest, stopDelayMs = 2000L)
     }
 
     private fun cancelAlarm(logMessage: String, weatherRequest: WeatherRequest) {
-        val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
-        logdbHelper.insertLog(
-            "Alarm cancelled. $logMessage",
-            status = LogDatabaseHelper.Status.WARNING,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 0
-        )
-
-        // Stop service after logging if alarm is canceled
-        finishRequest(weatherRequest, stopDelayMs = 1000L)
+        try {
+            val logdbHelper = LogDatabaseHelper(this@WeatherFetcherService)
+            logdbHelper.insertLog(
+                "Alarm cancelled. $logMessage",
+                status = LogDatabaseHelper.Status.WARNING,
+                type = LogDatabaseHelper.LogType.NORMAL,
+                hasRung = 0
+            )
+        } catch (e: Exception) {
+            Log.e("WeatherFetcherService", "Failed to log cancelled weather alarm", e)
+        } finally {
+            // Stop service after logging if alarm is canceled
+            finishRequest(weatherRequest, stopDelayMs = 1000L)
+        }
     }
     
     private fun getWeatherConditions(input: String): String {
@@ -489,6 +527,10 @@ class WeatherFetcherService() : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(requestLock) {
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
+        }
         super.onDestroy()
     }
 

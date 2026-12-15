@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ultimate_alarm_clock/app/data/models/alarm_model.dart';
 import 'package:ultimate_alarm_clock/app/modules/addOrUpdateAlarm/controllers/add_or_update_alarm_controller.dart';
+import 'package:ultimate_alarm_clock/app/utils/timezone_utils.dart';
 import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 AlarmModel _buildAlarm({
@@ -1187,9 +1188,9 @@ void main() {
         expect(futureDated, '2 days');
         final tuesday = List<bool>.filled(7, false)..[1] = true;
         expect(Utils.timeUntilAlarm(futureTime, tuesday, futureDate, false),
-            '1 day');
+            '1 day',);
         expect(Utils.timeUntilAlarm(futureTime, tuesday, futureDate, true),
-            '2 days');
+            '2 days',);
       },
     );
 
@@ -1321,7 +1322,7 @@ void main() {
         personalOffsetMinutes: -90,
       );
       expect(Utils.getNextOccurrenceDateTime(member, now: DateTime(2026, 3, 8)),
-          DateTime(2026, 3, 8, 1, 40));
+          DateTime(2026, 3, 8, 1, 40),);
     });
 
     test(
@@ -1471,6 +1472,97 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('AddOrUpdateAlarmController.convertScheduleBetweenTimezones', () {
+    setUpAll(() async {
+      await TimezoneUtils.init();
+    });
+
+    test('preserves date and days for same-day conversions', () {
+      const wedOnly = [false, false, true, false, false, false, false];
+      final result = AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: DateTime(2026, 12, 9, 12, 0),
+        date: DateTime(2026, 12, 9),
+        days: wedOnly,
+        fromTimezoneId: 'Europe/London',
+        toTimezoneId: 'Asia/Kolkata',
+      );
+
+      expect(result.time, DateTime(2026, 12, 9, 17, 30));
+      expect(result.date, DateTime(2026, 12, 9));
+      expect(result.days, wedOnly);
+    });
+
+    test('shifts date and repeat days backward across midnight', () {
+      const monOnly = [true, false, false, false, false, false, false];
+      const sunOnly = [false, false, false, false, false, false, true];
+      final result = AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: DateTime(2026, 12, 7, 1, 0),
+        date: DateTime(2026, 12, 7),
+        days: monOnly,
+        fromTimezoneId: 'Europe/London',
+        toTimezoneId: 'America/Los_Angeles',
+      );
+
+      expect(result.time, DateTime(2026, 12, 6, 17, 0));
+      expect(result.date, DateTime(2026, 12, 6));
+      expect(result.days, sunOnly);
+    });
+
+    test('shifts date and repeat days forward across midnight', () {
+      const sunOnly = [false, false, false, false, false, false, true];
+      const monOnly = [true, false, false, false, false, false, false];
+      final result = AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: DateTime(2026, 12, 6, 23, 0),
+        date: DateTime(2026, 12, 6),
+        days: sunOnly,
+        fromTimezoneId: 'America/Los_Angeles',
+        toTimezoneId: 'Europe/London',
+      );
+
+      expect(result.time, DateTime(2026, 12, 7, 7, 0));
+      expect(result.date, DateTime(2026, 12, 7));
+      expect(result.days, monOnly);
+    });
+
+    test('round-trips target -> local -> target -> local with zero drift', () {
+      const sunOnly = [false, false, false, false, false, false, true];
+      final targetTime = DateTime(2026, 12, 6, 23, 0);
+      final targetDate = DateTime(2026, 12, 6);
+
+      final localFirst =
+          AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: targetTime,
+        date: targetDate,
+        days: sunOnly,
+        fromTimezoneId: 'America/Los_Angeles',
+        toTimezoneId: 'Asia/Kolkata',
+      );
+      final reopenedTarget =
+          AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: localFirst.time,
+        date: localFirst.date,
+        days: localFirst.days,
+        fromTimezoneId: 'Asia/Kolkata',
+        toTimezoneId: 'America/Los_Angeles',
+      );
+      final localSecond =
+          AddOrUpdateAlarmController.convertScheduleBetweenTimezones(
+        time: reopenedTarget.time,
+        date: reopenedTarget.date,
+        days: reopenedTarget.days,
+        fromTimezoneId: 'America/Los_Angeles',
+        toTimezoneId: 'Asia/Kolkata',
+      );
+
+      expect(reopenedTarget.time, targetTime);
+      expect(reopenedTarget.date, targetDate);
+      expect(reopenedTarget.days, sunOnly);
+      expect(localSecond.time, localFirst.time);
+      expect(localSecond.date, localFirst.date);
+      expect(localSecond.days, localFirst.days);
     });
   });
 }

@@ -12,15 +12,15 @@ import android.content.pm.ServiceInfo
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
-import java.util.Timer
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.schedule
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.pow
@@ -38,6 +38,8 @@ class LocationFetcherService : Service() {
     private lateinit var displayManager: DisplayManager
 
     private val requestLock = Any()
+    private val stopHandler = Handler(Looper.getMainLooper())
+    private var pendingStopRunnable: Runnable? = null
     private var activeRequests = 0
     private var latestStartId = 0
 
@@ -59,6 +61,8 @@ class LocationFetcherService : Service() {
 
     private fun beginRequest(startId: Int) {
         synchronized(requestLock) {
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
             activeRequests++
             latestStartId = startId
         }
@@ -69,15 +73,33 @@ class LocationFetcherService : Service() {
         val stopId = synchronized(requestLock) {
             if (activeRequests > 0) activeRequests--
             if (activeRequests != 0) return
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
+            if (stopDelayMs > 0L) {
+                val id = latestStartId
+                val stopTask = object : Runnable {
+                    override fun run() {
+                        val shouldStop = synchronized(requestLock) {
+                            val valid = pendingStopRunnable === this &&
+                                activeRequests == 0 &&
+                                latestStartId == id
+                            if (pendingStopRunnable === this) {
+                                pendingStopRunnable = null
+                            }
+                            valid
+                        }
+                        if (shouldStop) {
+                            stopSelf(id)
+                        }
+                    }
+                }
+                pendingStopRunnable = stopTask
+                stopHandler.postDelayed(stopTask, stopDelayMs)
+                return
+            }
             latestStartId
         }
-        if (stopDelayMs <= 0L) {
-            stopSelf(stopId)
-            return
-        }
-        Timer().schedule(stopDelayMs) {
-            stopSelf(stopId)
-        }
+        stopSelf(stopId)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -129,34 +151,40 @@ class LocationFetcherService : Service() {
     }
 
     private fun ringAlarmWithError(errorMessage: String, request: LocationRequest) {
-        Log.e("LocationFetcherService", "Ringing alarm due to error: $errorMessage")
-        val logdbHelper = LogDatabaseHelper(this)
-        logdbHelper.insertLog(
-            "Alarm ringing due to location error: $errorMessage",
-            status = LogDatabaseHelper.Status.ERROR,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 1
-        )
+        try {
+            Log.e("LocationFetcherService", "Ringing alarm due to error: $errorMessage")
+            val flutterIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                putExtra("initialRoute", "/")
+                putExtra("alarmRing", "true")
+                putExtra("isAlarm", "true")
+                if (request.alarmID.isNotEmpty()) {
+                    putExtra("alarmID", request.alarmID)
+                }
+                if (request.isSharedAlarm) {
+                    putExtra("isSharedAlarm", true)
+                }
+            }
 
-        val flutterIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            putExtra("initialRoute", "/")
-            putExtra("alarmRing", "true")
-            putExtra("isAlarm", "true")
-            if (request.alarmID.isNotEmpty()) {
-                putExtra("alarmID", request.alarmID)
+            // Start alarm immediately when there's an error
+            println("ANDROID STARTING APP DUE TO ERROR")
+            this@LocationFetcherService.startActivity(flutterIntent)
+
+            try {
+                val logdbHelper = LogDatabaseHelper(this)
+                logdbHelper.insertLog(
+                    "Alarm ringing due to location error: $errorMessage",
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.NORMAL,
+                    hasRung = 1
+                )
+            } catch (e: Exception) {
+                Log.e("LocationFetcherService", "Failed to log location alarm error", e)
             }
-            if (request.isSharedAlarm) {
-                putExtra("isSharedAlarm", true)
-            }
+        } finally {
+            // Stop service after a short delay to ensure app launch
+            finishRequest(request, stopDelayMs = 2000L)
         }
-
-        // Start alarm immediately when there's an error
-        println("ANDROID STARTING APP DUE TO ERROR")
-        this@LocationFetcherService.startActivity(flutterIntent)
-
-        // Stop service after a short delay to ensure app launch
-        finishRequest(request, stopDelayMs = 2000L)
     }
 
     private fun processLocationAlarm(request: LocationRequest) {
@@ -308,41 +336,52 @@ class LocationFetcherService : Service() {
             Log.d("LocationCondition", "=== END TEST ===")
 
             if (shouldRingAlarm) {
-                val flutterIntent =
-                    Intent(this@LocationFetcherService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                        putExtra("initialRoute", "/")
-                        putExtra("alarmRing", "true")
-                        putExtra("isAlarm", "true")
-                        if (request.alarmID.isNotEmpty()) {
-                            putExtra("alarmID", request.alarmID)
+                try {
+                    val flutterIntent =
+                        Intent(this@LocationFetcherService, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            putExtra("initialRoute", "/")
+                            putExtra("alarmRing", "true")
+                            putExtra("isAlarm", "true")
+                            if (request.alarmID.isNotEmpty()) {
+                                putExtra("alarmID", request.alarmID)
+                            }
+                            if (request.isSharedAlarm) {
+                                putExtra("isSharedAlarm", true)
+                            }
                         }
-                        if (request.isSharedAlarm) {
-                            putExtra("isSharedAlarm", true)
-                        }
+
+                    // Start alarm immediately after location evaluation
+                    println("ANDROID STARTING APP")
+                    this@LocationFetcherService.startActivity(flutterIntent)
+                    try {
+                        logdbHelper.insertLog(
+                            logMessage,
+                            status = LogDatabaseHelper.Status.SUCCESS,
+                            type = LogDatabaseHelper.LogType.NORMAL,
+                            hasRung = 1
+                        )
+                    } catch (e: Exception) {
+                        Log.e("LocationFetcherService", "Failed to log location alarm ring", e)
                     }
-
-                // Start alarm immediately after location evaluation
-                println("ANDROID STARTING APP")
-                this@LocationFetcherService.startActivity(flutterIntent)
-                logdbHelper.insertLog(
-                    logMessage,
-                    status = LogDatabaseHelper.Status.SUCCESS,
-                    type = LogDatabaseHelper.LogType.NORMAL,
-                    hasRung = 1
-                )
-
-                // Stop service after a short delay to ensure app launch
-                finishRequest(request, stopDelayMs = 2000L)
+                } finally {
+                    // Stop service after a short delay to ensure app launch
+                    finishRequest(request, stopDelayMs = 2000L)
+                }
             } else {
-                logdbHelper.insertLog(
-                    logMessage,
-                    status = LogDatabaseHelper.Status.WARNING,
-                    type = LogDatabaseHelper.LogType.NORMAL,
-                    hasRung = 0
-                )
-                // Stop service after logging if alarm is canceled
-                finishRequest(request, stopDelayMs = 1000L)
+                try {
+                    logdbHelper.insertLog(
+                        logMessage,
+                        status = LogDatabaseHelper.Status.WARNING,
+                        type = LogDatabaseHelper.LogType.NORMAL,
+                        hasRung = 0
+                    )
+                } catch (e: Exception) {
+                    Log.e("LocationFetcherService", "Failed to log cancelled location alarm", e)
+                } finally {
+                    // Stop service after logging if alarm is canceled
+                    finishRequest(request, stopDelayMs = 1000L)
+                }
             }
         }
     }
@@ -401,6 +440,10 @@ class LocationFetcherService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(requestLock) {
+            pendingStopRunnable?.let { stopHandler.removeCallbacks(it) }
+            pendingStopRunnable = null
+        }
         super.onDestroy()
     }
 

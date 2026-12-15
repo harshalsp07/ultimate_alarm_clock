@@ -282,12 +282,16 @@ class SmartControlCombinationService : Service() {
             else -> "Alarm ringing - smart control combination logic"
         }
         
-        logdbHelper.insertLog(
-            logMessage,
-            status = LogDatabaseHelper.Status.SUCCESS,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 1
-        )
+        try {
+            logdbHelper.insertLog(
+                logMessage,
+                status = LogDatabaseHelper.Status.SUCCESS,
+                type = LogDatabaseHelper.LogType.NORMAL,
+                hasRung = 1
+            )
+        } catch (e: Exception) {
+            Log.e("SmartControlCombination", "Failed to log smart control alarm ring", e)
+        }
     }
     
     private fun cancelAlarm(request: CombinationRequest) {
@@ -299,12 +303,16 @@ class SmartControlCombinationService : Service() {
             else -> "Alarm cancelled - smart control combination logic"
         }
         
-        logdbHelper.insertLog(
-            logMessage,
-            status = LogDatabaseHelper.Status.WARNING,
-            type = LogDatabaseHelper.LogType.NORMAL,
-            hasRung = 0
-        )
+        try {
+            logdbHelper.insertLog(
+                logMessage,
+                status = LogDatabaseHelper.Status.WARNING,
+                type = LogDatabaseHelper.LogType.NORMAL,
+                hasRung = 0
+            )
+        } catch (e: Exception) {
+            Log.e("SmartControlCombination", "Failed to log cancelled smart control alarm", e)
+        }
     }
     
     private fun createNotificationChannel() {
