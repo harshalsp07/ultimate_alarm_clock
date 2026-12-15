@@ -29,37 +29,41 @@ class CommonTimer(private var listener: TimerListener) {
         this.listener = listener
     }
 
-    @Synchronized
     fun startTimer(durationMillis: Long) {
-        timer?.cancel() // Cancel any existing timer
-        timer = null
-        if (durationMillis <= 0L) {
-            listener.onFinish()
-            return
-        }
-        val activeListener = listener
-        timer = object : CountDownTimer(durationMillis, 1000) {
-            override fun onTick(millisUntilFinished: Long) {
-                val isCurrent = synchronized(this@CommonTimer) { timer === this }
-                if (isCurrent) {
-                    activeListener.onTick(millisUntilFinished)
-                }
+        val immediateListener = synchronized(this) {
+            timer?.cancel()
+            timer = null
+            if (durationMillis <= 0L) {
+                return@synchronized listener
             }
-
-            override fun onFinish() {
-                val shouldNotify = synchronized(this@CommonTimer) {
-                    if (timer === this) {
-                        timer = null
-                        true
-                    } else {
-                        false
+            val activeListener = listener
+            val created = object : CountDownTimer(durationMillis, 1000) {
+                override fun onTick(millisUntilFinished: Long) {
+                    val isCurrent = synchronized(this@CommonTimer) { timer === this }
+                    if (isCurrent) {
+                        activeListener.onTick(millisUntilFinished)
                     }
                 }
-                if (shouldNotify) {
-                    activeListener.onFinish()
+
+                override fun onFinish() {
+                    val shouldNotify = synchronized(this@CommonTimer) {
+                        if (timer === this) {
+                            timer = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldNotify) {
+                        activeListener.onFinish()
+                    }
                 }
             }
-        }.start()
+            timer = created
+            created.start()
+            null
+        }
+        immediateListener?.onFinish()
     }
 
     @Synchronized

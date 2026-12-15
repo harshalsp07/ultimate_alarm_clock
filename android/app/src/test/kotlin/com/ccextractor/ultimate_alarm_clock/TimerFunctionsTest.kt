@@ -15,16 +15,14 @@ class TimerFunctionsTest {
         val startMillis = parseStartedOnMillis(startedOn, utc)
         assertNotNull(startMillis)
 
-        // Exact 500 ms after startedOn: remaining on a 60_000 ms timer must be 60_354 ms,
-        // NOT ~913_821 ms caused by parsing .854321 as integer milliseconds.
-        val nowMillis = startMillis!! - 854L + 500L
+        val nowMillis = parseStartedOnMillis("2026-12-12 12:00:01.000", utc)!!
         val remaining = isFutureDatetimeWithMillis(
             datetimeString = startedOn,
             milliseconds = 60_000L,
             nowMillis = nowMillis,
             timeZone = utc,
         )
-        assertEquals(60_354L, remaining)
+        assertEquals(59_854L, remaining)
     }
 
     @Test
@@ -68,8 +66,6 @@ class TimerFunctionsTest {
 
     @Test
     fun selectLatestTimerWorksWestOfUtcForShortTimers() {
-        // Simulates America/New_York (UTC-5): 07:00:00 local == 12:00:00 UTC.
-        // Previously SQLite compared local startedOn against UTC DATETIME('now') and dropped <5h timers.
         val newYork = TimeZone.getTimeZone("America/New_York")
         val nowUtc = parseStartedOnMillis("2026-12-12 12:01:00.000000", TimeZone.getTimeZone("UTC"))!!
         val selected = selectLatestTimer(
@@ -93,7 +89,6 @@ class TimerFunctionsTest {
 
     @Test
     fun selectLatestTimerEastOfUtcIgnoresExpiredTimerShadowingActiveTimer() {
-        // Simulates Asia/Kolkata (UTC+5:30): expired 1m timer from 1h ago used to shadow active 10m timer.
         val ist = TimeZone.getTimeZone("Asia/Kolkata")
         val nowUtc = parseStartedOnMillis("2026-12-12 12:01:00.000000", TimeZone.getTimeZone("UTC"))!!
         val selected = selectLatestTimer(
@@ -137,7 +132,6 @@ class TimerFunctionsTest {
             timeZone = utc,
         )
         assertNotNull(selected)
-        // id=3 expires at 12:05:00 (180s left); id=4 expires at 12:03:30 (90s left) -> picks id=4.
         assertEquals(4, selected!!.first)
         assertEquals(90_000L, selected.second)
         assertEquals("3m Timer", selected.third)

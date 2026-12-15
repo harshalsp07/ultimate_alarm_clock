@@ -87,8 +87,7 @@ fun isFutureDatetimeWithMillis(
     } else {
         startMillis + milliseconds
     }
-    val remaining = endMillis - nowMillis
-    return if (remaining > 0L) remaining else 0L
+    return if (endMillis <= nowMillis) 0L else endMillis - nowMillis
 }
 
 internal fun parseStartedOnMillis(
