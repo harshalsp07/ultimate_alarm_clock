@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
 import android.annotation.SuppressLint
@@ -11,13 +12,124 @@ import com.ccextractor.ultimate_alarm_clock.AlarmReceiver
 import com.ccextractor.ultimate_alarm_clock.MainActivity
 import com.ccextractor.ultimate_alarm_clock.ScreenMonitorService
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.Locale
 
 internal class ExpiredAlarmOccurrenceException : IllegalArgumentException("Alarm occurrence expired")
 
+internal data class RingHandoff(
+    val alarmID: String,
+    val isSharedAlarm: Boolean,
+    val createdAtMillis: Long
+)
+
+internal data class SharedSlotSnapshot(
+    val active: Boolean,
+    val alarmId: String,
+    val version: Long
+)
+
+internal fun canCommitSharedSlotEdit(
+    current: SharedSlotSnapshot,
+    expectedAlarmId: String,
+    expectedVersion: Long
+): Boolean = current.active && current.alarmId == expectedAlarmId && current.version == expectedVersion
+
 object AlarmUtils {
+    const val EXTRA_RING_TOKEN = "com.ccextractor.ultimate_alarm_clock.RING_TOKEN"
+    const val KEY_SHARED_ALARM_VERSION = "flutter.shared_alarm_version"
+    internal val sharedSlotLock = Any()
+
+    private const val RING_HANDOFF_TTL_MS = 120_000L
+    private val ringHandoffLock = Any()
+    private val pendingRingHandoffs = LinkedHashMap<String, RingHandoff>()
+    private val tokenRandom = SecureRandom()
+
+    internal fun issueRingHandoffToken(
+        alarmID: String,
+        isSharedAlarm: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val bytes = ByteArray(32)
+        tokenRandom.nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        synchronized(ringHandoffLock) {
+            pendingRingHandoffs.entries.removeIf { (_, entry) ->
+                nowMillis - entry.createdAtMillis > RING_HANDOFF_TTL_MS
+            }
+            pendingRingHandoffs[token] = RingHandoff(alarmID, isSharedAlarm, nowMillis)
+        }
+        return token
+    }
+
+    internal fun consumeRingHandoff(
+        token: String?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): RingHandoff? {
+        if (token.isNullOrEmpty()) return null
+        synchronized(ringHandoffLock) {
+            pendingRingHandoffs.entries.removeIf { (_, entry) ->
+                nowMillis - entry.createdAtMillis > RING_HANDOFF_TTL_MS
+            }
+            return pendingRingHandoffs.remove(token)
+        }
+    }
+
+    fun createRingLaunchIntent(
+        context: Context,
+        alarmID: String,
+        isSharedAlarm: Boolean
+    ): Intent {
+        val token = issueRingHandoffToken(alarmID, isSharedAlarm)
+        return Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            putExtra("initialRoute", "/")
+            putExtra(MainActivity.EXTRA_KEY, "true")
+            putExtra(MainActivity.ALARM_TYPE, "true")
+            putExtra(EXTRA_RING_TOKEN, token)
+            putExtra(MainActivity.SHARED_ALARM_KEY, isSharedAlarm)
+            if (alarmID.isNotEmpty()) {
+                putExtra("alarmID", alarmID)
+            }
+        }
+    }
+
+    internal fun readSharedSlotSnapshot(sharedPreferences: SharedPreferences): SharedSlotSnapshot =
+        SharedSlotSnapshot(
+            active = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false),
+            alarmId = sharedPreferences.getString("flutter.shared_alarm_id", "").orEmpty(),
+            version = sharedPreferences.getLong(KEY_SHARED_ALARM_VERSION, 0L)
+        )
+
+    internal fun clearSharedAlarmSlotLocked(sharedPreferences: SharedPreferences): Long {
+        val nextVersion = sharedPreferences.getLong(KEY_SHARED_ALARM_VERSION, 0L) + 1L
+        val editor = sharedPreferences.edit()
+        editor.putBoolean("flutter.has_active_shared_alarm", false)
+        editor.putLong(KEY_SHARED_ALARM_VERSION, nextVersion)
+        editor.remove("flutter.shared_alarm_time")
+        editor.remove("flutter.shared_alarm_id")
+        editor.remove("flutter.shared_alarm_trigger_at_ms")
+        editor.remove("flutter.shared_alarm_days")
+        editor.remove("flutter.shared_alarm_base_days")
+        editor.remove("flutter.shared_alarm_date")
+        editor.remove("flutter.shared_alarm_ring_on")
+        editor.remove("flutter.shared_alarm_offset")
+        editor.remove("flutter.shared_alarm_activity")
+        editor.remove("flutter.shared_alarm_location")
+        editor.remove("flutter.shared_alarm_location_data")
+        editor.remove("flutter.shared_alarm_location_condition")
+        editor.remove("flutter.shared_alarm_weather")
+        editor.remove("flutter.shared_alarm_weather_types")
+        editor.remove("flutter.shared_alarm_weather_condition")
+        editor.commit()
+        return nextVersion
+    }
+
+    internal fun clearSharedAlarmSlot(sharedPreferences: SharedPreferences): Long =
+        synchronized(sharedSlotLock) { clearSharedAlarmSlotLocked(sharedPreferences) }
+
     @SuppressLint("ScheduleExactAlarm")
     fun scheduleAlarm(
         context: Context,

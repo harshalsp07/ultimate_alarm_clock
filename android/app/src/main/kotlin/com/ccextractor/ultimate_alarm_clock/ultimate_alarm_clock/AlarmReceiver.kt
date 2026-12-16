@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,22 +41,6 @@ class AlarmReceiver : BroadcastReceiver() {
         
         val alarmID = intent.getStringExtra("alarmID") ?: ""
         val logdbHelper = LogDatabaseHelper(context)
-        val flutterIntent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            putExtra("initialRoute", "/")
-            putExtra("alarmRing", "true")
-            putExtra("isAlarm", "true")
-            if (alarmID.isNotEmpty()) {
-                putExtra("alarmID", alarmID)
-            }
-            if (isSharedAlarm) {
-                putExtra("isSharedAlarm", true)
-                Log.d("AlarmReceiver", "Setting isSharedAlarm=true in Flutter intent")
-            } else {
-                putExtra("isSharedAlarm", false)
-                Log.d("AlarmReceiver", "This is a local alarm - setting isSharedAlarm=false")
-            }
-        }
         
         val sharedPreferences =
             context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
@@ -159,7 +144,7 @@ class AlarmReceiver : BroadcastReceiver() {
         // If no screen activity monitoring (off or no data), ring the alarm
         if (!isActivityEnabled || activityConditionType == 0 || (screenOnTimeInMillis == 0L && screenOffTimeInMillis == 0L)) {
             println("ANDROID STARTING APP")
-            context.startActivity(flutterIntent)
+            context.startActivity(AlarmUtils.createRingLaunchIntent(context, alarmID, isSharedAlarm))
 
             if (isSharedAlarm) {
                 logdbHelper.insertLog(
@@ -248,7 +233,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
         if (shouldRing) {
             println("ANDROID STARTING APP")
-            context.startActivity(flutterIntent)
+            context.startActivity(AlarmUtils.createRingLaunchIntent(context, alarmID, isSharedAlarm))
             logdbHelper.insertLog(
                 logMessage,
                 status = LogDatabaseHelper.Status.SUCCESS,

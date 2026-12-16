@@ -11,6 +11,7 @@ import android.util.Log
 import android.icu.text.SimpleDateFormat
 import com.ccextractor.ultimate_alarm_clock.MainActivity
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.canCommitSharedSlotEdit
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
 import java.util.Calendar
 import android.app.PendingIntent
@@ -122,75 +123,79 @@ class FirebaseMessagingService : FirebaseMessagingService() {
             
             
             val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            
-            
-            val currentAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", "")
-            val hasActiveSharedAlarm = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
-            
-            Log.d("FCM", "📋 Current state - hasActiveAlarm: $hasActiveSharedAlarm, currentId: $currentAlarmId")
-            
-            if (!hasActiveSharedAlarm || currentAlarmId != alarmId) {
-                Log.d("FCM", "⚠️ This alarm is not currently active on this device, ignoring reschedule")
-                return
-            }
-            
-            
-            val now = Calendar.getInstance()
-            val baseDays = sharedPreferences.getString("flutter.shared_alarm_base_days", null)
-            val (days, newIntervalToAlarm) = if (baseDays != null) {
-                editedSharedSchedule(
-                    newAlarmTime, baseDays,
-                    sharedPreferences.getString("flutter.shared_alarm_date", null).orEmpty(),
-                    sharedPreferences.getBoolean("flutter.shared_alarm_ring_on", false),
-                    sharedPreferences.getInt("flutter.shared_alarm_offset", 0), now
-                ) ?: return
-            } else {
-                val days = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
-                days to computeEditedSharedIntervalMillis(
-                    newAlarmTime,
-                    sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L),
-                    days, now
+            val scheduled: Pair<String, Long>? = synchronized(AlarmUtils.sharedSlotLock) {
+                val snapshot = AlarmUtils.readSharedSlotSnapshot(sharedPreferences)
+
+                Log.d("FCM", "📋 Current state - hasActiveAlarm: ${snapshot.active}, currentId: ${snapshot.alarmId}, version: ${snapshot.version}")
+
+                if (!snapshot.active || snapshot.alarmId != alarmId) {
+                    Log.d("FCM", "⚠️ This alarm is not currently active on this device, ignoring reschedule")
+                    return@synchronized null
+                }
+
+                val now = Calendar.getInstance()
+                val baseDays = sharedPreferences.getString("flutter.shared_alarm_base_days", null)
+                val (days, newIntervalToAlarm) = if (baseDays != null) {
+                    editedSharedSchedule(
+                        newAlarmTime, baseDays,
+                        sharedPreferences.getString("flutter.shared_alarm_date", null).orEmpty(),
+                        sharedPreferences.getBoolean("flutter.shared_alarm_ring_on", false),
+                        sharedPreferences.getInt("flutter.shared_alarm_offset", 0), now
+                    ) ?: return@synchronized null
+                } else {
+                    val days = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
+                    days to computeEditedSharedIntervalMillis(
+                        newAlarmTime,
+                        sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L),
+                        days, now
+                    )
+                }
+                if (newIntervalToAlarm <= 0) {
+                    Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
+                    return@synchronized null
+                }
+
+                val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0) == 1
+                val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0) == 1
+                val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
+                val locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
+                val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0) == 1
+                val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
+                val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
+
+                Log.d("FCM", "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
+
+                val triggerAtMillis = AlarmUtils.scheduleAlarm(
+                    this,
+                    newIntervalToAlarm,
+                    if (isActivityEnabled) 1 else 0,
+                    if (isLocationEnabled) 1 else 0,
+                    location,
+                    locationConditionType,
+                    if (isWeatherEnabled) 1 else 0,
+                    weatherTypes,
+                    weatherConditionType,
+                    true,
+                    alarmId,
+                    triggerAtMillis = now.timeInMillis + newIntervalToAlarm
                 )
+
+                val current = AlarmUtils.readSharedSlotSnapshot(sharedPreferences)
+                if (!canCommitSharedSlotEdit(current, alarmId, snapshot.version)) {
+                    Log.d("FCM", "⚠️ Shared alarm slot changed during reschedule, skipping stale commit")
+                    return@synchronized null
+                }
+
+                val editor = sharedPreferences.edit()
+                editor.putString("flutter.shared_alarm_time", newAlarmTime)
+                editor.putString("flutter.shared_alarm_days", days)
+                editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
+                editor.putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, snapshot.version + 1L)
+                editor.commit()
+                days to triggerAtMillis
             }
-            if (newIntervalToAlarm <= 0) {
-                Log.e("FCM", "❌ New alarm time is in the past or invalid: $newAlarmTime")
-                return
-            }
-            
-            
-            val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0) == 1
-            val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0) == 1
-            val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
-            val locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
-            val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0) == 1
-            val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
-            val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
-            
-            Log.d("FCM", "🔧 Rescheduling with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
-            
-            
-            val triggerAtMillis = AlarmUtils.scheduleAlarm(
-                this,
-                newIntervalToAlarm,
-                if (isActivityEnabled) 1 else 0,
-                if (isLocationEnabled) 1 else 0,
-                location,
-                locationConditionType,
-                if (isWeatherEnabled) 1 else 0,
-                weatherTypes,
-                weatherConditionType,
-                true, // isShared = true
-                alarmId,
-                triggerAtMillis = now.timeInMillis + newIntervalToAlarm
-            )
-            
-            
-            val editor = sharedPreferences.edit()
-            editor.putString("flutter.shared_alarm_time", newAlarmTime)
-            editor.putString("flutter.shared_alarm_days", days)
-            editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
-            editor.apply()
-            
+            if (scheduled == null) return
+
             Log.d("FCM", "✅ Successfully rescheduled shared alarm to: $newAlarmTime")
             
             // Log the rescheduling

@@ -13,6 +13,7 @@ import kotlinx.coroutines.*
 import kotlin.math.max
 import com.ccextractor.ultimate_alarm_clock.MainActivity
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SmartControlCombinationService : Service() {
@@ -100,22 +101,7 @@ class SmartControlCombinationService : Service() {
             val notification = createNotification()
             startForeground(NOTIFICATION_ID, notification)
         } catch (e: Exception) {
-            Log.e("SmartControlCombination", "Failed to start foreground service: ${e.message}")
-            if (request != null) {
-                try {
-                    ringAlarm(request)
-                } catch (failure: Exception) {
-                    Log.e("SmartControlCombination", "Fallback failed", failure)
-                } finally {
-                    finishRequest(request)
-                }
-            } else {
-                synchronized(requestLock) {
-                    if (activeRequests > 0) activeRequests--
-                    if (activeRequests == 0) stopSelf(latestStartId)
-                }
-            }
-            return START_NOT_STICKY
+            Log.e("SmartControlCombination", "Failed to start foreground service; continuing control checks: ${e.message}")
         }
 
         if (request == null) {
@@ -263,16 +249,11 @@ class SmartControlCombinationService : Service() {
     private fun ringAlarm(request: CombinationRequest) {
         Log.d("SmartControlCombination", "Ringing alarm - smart control combination passed")
         
-        val flutterIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            putExtra("initialRoute", "/")
-            putExtra("alarmRing", "true")
-            putExtra("isAlarm", "true")
-            if (request.alarmID.isNotEmpty()) {
-                putExtra("alarmID", request.alarmID)
-            }
-            putExtra("isSharedAlarm", request.isSharedAlarm)
-        }
+        val flutterIntent = AlarmUtils.createRingLaunchIntent(
+            this,
+            request.alarmID,
+            request.isSharedAlarm
+        )
         
         startActivity(flutterIntent)
         

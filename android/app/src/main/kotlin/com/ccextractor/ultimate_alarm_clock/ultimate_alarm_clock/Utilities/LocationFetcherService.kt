@@ -18,6 +18,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicBoolean
@@ -153,18 +154,11 @@ class LocationFetcherService : Service() {
     private fun ringAlarmWithError(errorMessage: String, request: LocationRequest) {
         try {
             Log.e("LocationFetcherService", "Ringing alarm due to error: $errorMessage")
-            val flutterIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                putExtra("initialRoute", "/")
-                putExtra("alarmRing", "true")
-                putExtra("isAlarm", "true")
-                if (request.alarmID.isNotEmpty()) {
-                    putExtra("alarmID", request.alarmID)
-                }
-                if (request.isSharedAlarm) {
-                    putExtra("isSharedAlarm", true)
-                }
-            }
+            val flutterIntent = AlarmUtils.createRingLaunchIntent(
+                this@LocationFetcherService,
+                request.alarmID,
+                request.isSharedAlarm
+            )
 
             // Start alarm immediately when there's an error
             println("ANDROID STARTING APP DUE TO ERROR")
@@ -337,19 +331,11 @@ class LocationFetcherService : Service() {
 
             if (shouldRingAlarm) {
                 try {
-                    val flutterIntent =
-                        Intent(this@LocationFetcherService, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                            putExtra("initialRoute", "/")
-                            putExtra("alarmRing", "true")
-                            putExtra("isAlarm", "true")
-                            if (request.alarmID.isNotEmpty()) {
-                                putExtra("alarmID", request.alarmID)
-                            }
-                            if (request.isSharedAlarm) {
-                                putExtra("isSharedAlarm", true)
-                            }
-                        }
+                    val flutterIntent = AlarmUtils.createRingLaunchIntent(
+                        this@LocationFetcherService,
+                        request.alarmID,
+                        request.isSharedAlarm
+                    )
 
                     // Start alarm immediately after location evaluation
                     println("ANDROID STARTING APP")

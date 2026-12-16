@@ -1003,6 +1003,76 @@ void main() {
     );
 
     test(
+      'rejects not-yet-due or wrong-day alarm even when triggeredAlarmId '
+      'matches',
+      () {
+        final futureSameDay = _buildAlarm(
+          id: 'future-1200',
+          hour: 12,
+          minute: 0,
+          days: List<bool>.filled(7, false),
+        );
+        final wrongWeekday = _buildAlarm(
+          id: 'wed-0900',
+          hour: 9,
+          minute: 0,
+          days: [false, false, true, false, false, false, false],
+        );
+        final dueAlarm = _buildAlarm(
+          id: 'mon-0955',
+          hour: 9,
+          minute: 55,
+          days: [true, false, false, false, false, false, false],
+        );
+        final monday1000 = DateTime(2026, 12, 7, 10, 0);
+
+        final futureRejected = Utils.selectLatestAlarm(
+          [futureSameDay, dueAlarm],
+          _buildAlarm(
+            id: 'fallback-future',
+            hour: 8,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: false,
+          triggeredAlarmId: 'future-1200',
+          now: monday1000,
+        );
+        expect(futureRejected.minutesSinceMidnight, -1);
+        expect(futureRejected.isEnabled, isFalse);
+
+        final wrongDayRejected = Utils.selectLatestAlarm(
+          [wrongWeekday, dueAlarm],
+          _buildAlarm(
+            id: 'fallback-wrong-day',
+            hour: 8,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: false,
+          triggeredAlarmId: 'wed-0900',
+          now: monday1000,
+        );
+        expect(wrongDayRejected.minutesSinceMidnight, -1);
+        expect(wrongDayRejected.isEnabled, isFalse);
+
+        final dueAccepted = Utils.selectLatestAlarm(
+          [dueAlarm],
+          _buildAlarm(
+            id: 'fallback-due',
+            hour: 8,
+            minute: 0,
+            days: List<bool>.filled(7, false),
+          ),
+          wantNextAlarm: false,
+          triggeredAlarmId: 'mon-0955',
+          now: monday1000,
+        );
+        expect(dueAccepted.alarmID, 'mon-0955');
+      },
+    );
+
+    test(
       'handles midnight (00:00) alarms and DST lookback safely',
       () {
         final midnightAlarm = _buildAlarm(

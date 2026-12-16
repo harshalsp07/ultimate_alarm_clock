@@ -23,6 +23,7 @@ import com.android.volley.TimeoutError
 import com.android.volley.VolleyError
 import com.android.volley.toolbox.Volley
 import com.ccextractor.ultimate_alarm_clock.LocationHelper
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.util.Timer
@@ -395,18 +396,11 @@ class WeatherFetcherService() : Service() {
 
     private fun ringAlarm(logMessage: String, weatherRequest: WeatherRequest) {
         try {
-            val flutterIntent = Intent(this@WeatherFetcherService, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                putExtra("initialRoute", "/")
-                putExtra("alarmRing", "true")
-                putExtra("isAlarm", "true")
-                if (weatherRequest.alarmID.isNotEmpty()) {
-                    putExtra("alarmID", weatherRequest.alarmID)
-                }
-                if (weatherRequest.isSharedAlarm) {
-                    putExtra("isSharedAlarm", true)
-                }
-            }
+            val flutterIntent = AlarmUtils.createRingLaunchIntent(
+                this@WeatherFetcherService,
+                weatherRequest.alarmID,
+                weatherRequest.isSharedAlarm
+            )
 
             // Start alarm immediately after weather evaluation
             println("ANDROID STARTING APP")

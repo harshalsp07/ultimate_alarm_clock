@@ -1,7 +1,12 @@
 package com.ccextractor.ultimate_alarm_clock
 
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.ExpiredAlarmOccurrenceException
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.SharedSlotSnapshot
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.canCommitSharedSlotEdit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -475,5 +480,42 @@ class GetLatestAlarmTest {
 
         assertEquals(1, scheduleCall)
         assertNull(restored)
+    }
+
+    @Test
+    fun ringHandoffTokenIsSingleUseAndRejectsForgedOrExpiredTokens() {
+        val now = 1_000_000L
+        val token = AlarmUtils.issueRingHandoffToken(
+            alarmID = "alarm-42",
+            isSharedAlarm = true,
+            nowMillis = now
+        )
+
+        assertNull(AlarmUtils.consumeRingHandoff(null, now))
+        assertNull(AlarmUtils.consumeRingHandoff("", now))
+        assertNull(AlarmUtils.consumeRingHandoff("forged-token", now))
+
+        val consumed = AlarmUtils.consumeRingHandoff(token, now + 1_000L)
+        assertNotNull(consumed)
+        assertEquals("alarm-42", consumed!!.alarmID)
+        assertTrue(consumed.isSharedAlarm)
+        assertNull(AlarmUtils.consumeRingHandoff(token, now + 1_000L))
+
+        val expiredToken = AlarmUtils.issueRingHandoffToken(
+            alarmID = "alarm-99",
+            isSharedAlarm = false,
+            nowMillis = now
+        )
+        assertNull(AlarmUtils.consumeRingHandoff(expiredToken, now + 120_001L))
+    }
+
+    @Test
+    fun sharedSlotEditRequiresMatchingActiveAlarmAndVersion() {
+        val snapshot = SharedSlotSnapshot(active = true, alarmId = "shared-A", version = 3L)
+
+        assertTrue(canCommitSharedSlotEdit(snapshot, "shared-A", 3L))
+        assertFalse(canCommitSharedSlotEdit(snapshot.copy(version = 4L), "shared-A", 3L))
+        assertFalse(canCommitSharedSlotEdit(snapshot.copy(alarmId = "shared-B", version = 4L), "shared-A", 3L))
+        assertFalse(canCommitSharedSlotEdit(snapshot.copy(active = false), "shared-A", 3L))
     }
 }

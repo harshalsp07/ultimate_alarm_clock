@@ -812,7 +812,10 @@ class Utils {
       for (final alarm in activeAlarms) {
         if (alarm.alarmID == triggeredAlarmId ||
             alarm.firestoreId == triggeredAlarmId) {
-          return alarm;
+          if (_elapsedSinceRecentOccurrence(alarm, currentTime) != null) {
+            return alarm;
+          }
+          break;
         }
       }
       fallbackRecord.minutesSinceMidnight = -1;

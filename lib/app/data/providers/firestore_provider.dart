@@ -346,8 +346,10 @@ class FirestoreDb {
           );
           final isMember = triggeredAlarm.ownerId == user.id ||
               (triggeredAlarm.sharedUserIds?.contains(user.id) ?? false);
-          if (isMember && triggeredAlarm.isEnabled && triggeredAlarm.isSharedAlarmEnabled) {
-            return triggeredAlarm;
+          if (isMember &&
+              triggeredAlarm.isEnabled &&
+              triggeredAlarm.isSharedAlarmEnabled) {
+            alarms.add(triggeredAlarm);
           }
         }
       } catch (e) {
@@ -355,9 +357,6 @@ class FirestoreDb {
           '❌ Error looking up triggered shared alarm $triggeredAlarmId: $e',
         );
       }
-      alarmRecord.minutesSinceMidnight = -1;
-      alarmRecord.isEnabled = false;
-      return alarmRecord;
     }
 
     return Utils.selectLatestAlarm(

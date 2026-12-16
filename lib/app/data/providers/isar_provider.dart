@@ -456,23 +456,6 @@ class IsarDb {
     final currentProfile = await storage.readProfile();
     final currentTime = now ?? DateTime.now();
 
-    if (!wantNextAlarm &&
-        triggeredAlarmId != null &&
-        triggeredAlarmId.isNotEmpty) {
-      final triggeredAlarm = await db.alarmModels
-          .filter()
-          .alarmIDEqualTo(triggeredAlarmId)
-          .findFirst();
-      if (triggeredAlarm != null &&
-          triggeredAlarm.isEnabled &&
-          !triggeredAlarm.isSharedAlarmEnabled) {
-        return triggeredAlarm;
-      }
-      alarmRecord.minutesSinceMidnight = -1;
-      alarmRecord.isEnabled = false;
-      return alarmRecord;
-    }
-
     List<AlarmModel> alarms = await db.alarmModels
         .where()
         .filter()

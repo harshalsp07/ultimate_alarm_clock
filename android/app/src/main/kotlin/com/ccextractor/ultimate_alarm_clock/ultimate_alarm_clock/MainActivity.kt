@@ -100,46 +100,55 @@ class MainActivity : FlutterActivity() {
         var methodChannel3 = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL3)
 
         val intent = intent
+        val hasAlarmExtras = intent != null && (
+            intent.hasExtra(EXTRA_KEY) ||
+                intent.hasExtra(SHARED_ALARM_KEY) ||
+                intent.hasExtra("alarmID") ||
+                intent.hasExtra(AlarmUtils.EXTRA_RING_TOKEN)
+            )
 
-        if (intent != null && intent.hasExtra(EXTRA_KEY)) {
-            val receivedData = intent.getStringExtra(EXTRA_KEY)
-            if (receivedData == "true") {
+        if (hasAlarmExtras) {
+            val trustedHandoff = AlarmUtils.consumeRingHandoff(
+                intent?.getStringExtra(AlarmUtils.EXTRA_RING_TOKEN)
+            )
+            if (trustedHandoff != null) {
                 alarmConfig["shouldAlarmRing"] = true
-            }
-            isAlarm = intent.getStringExtra(ALARM_TYPE)
-            alarmConfig["alarmID"] = intent.getStringExtra("alarmID") ?: ""
-            
-            
-            isSharedAlarm = intent.getBooleanExtra(SHARED_ALARM_KEY, false)
-            if (isSharedAlarm) {
-                alarmConfig["isSharedAlarm"] = true
-                println("NATIVE RECEIVED SHARED ALARM FLAG")
+                isAlarm = "true"
+                alarmConfig["alarmID"] = trustedHandoff.alarmID
+                isSharedAlarm = trustedHandoff.isSharedAlarm
+                alarmConfig["isSharedAlarm"] = trustedHandoff.isSharedAlarm
+                println(
+                    if (isSharedAlarm) {
+                        "NATIVE RECEIVED SHARED ALARM FLAG"
+                    } else {
+                        "NATIVE RECEIVED LOCAL ALARM FLAG"
+                    }
+                )
+                println("NATIVE SAID OK")
             } else {
-            
+                alarmConfig["shouldAlarmRing"] = false
                 alarmConfig["isSharedAlarm"] = false
-                println("NATIVE RECEIVED LOCAL ALARM FLAG")
+                alarmConfig["alarmID"] = ""
+                isSharedAlarm = false
+                if (intent?.getStringExtra(EXTRA_KEY) == "true") {
+                    Log.w("MainActivity", "Ignoring untrusted alarm ring launch intent")
+                }
+                println("NATIVE SAID NO")
             }
-            
+
             val cleanIntent = Intent(intent)
             cleanIntent.removeExtra(EXTRA_KEY)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
             cleanIntent.removeExtra("alarmID")
+            cleanIntent.removeExtra(AlarmUtils.EXTRA_RING_TOKEN)
             setIntent(cleanIntent)
-            println("NATIVE SAID OK")
         } else {
             println("NATIVE SAID NO")
         }
 
         if (isAlarm == "true") {
-            val cleanIntent = Intent(intent)
-            cleanIntent.removeExtra(EXTRA_KEY)
-            cleanIntent.removeExtra(SHARED_ALARM_KEY)
-            cleanIntent.removeExtra("alarmID")
-            
-            
             methodChannel1.invokeMethod("appStartup", alarmConfig)
-            
-            
+
             alarmConfig["shouldAlarmRing"] = false
             alarmConfig["isSharedAlarm"] = false
             alarmConfig["alarmID"] = ""
@@ -217,59 +226,81 @@ class MainActivity : FlutterActivity() {
                 // Store alarm data for persistence across reboots
                 val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                 val editor = sharedPreferences.edit()
-                
+
                 if (isSharedAlarm) {
-                    editor.putBoolean("flutter.has_active_shared_alarm", true)
-                    editor.putString("flutter.shared_alarm_days", call.argument<String>("repeatDays"))
-                    editor.putString("flutter.shared_alarm_base_days", call.argument<String>("baseDays"))
-                    editor.putString("flutter.shared_alarm_date", call.argument<String>("alarmDate"))
-                    editor.putBoolean("flutter.shared_alarm_ring_on", call.argument<Boolean>("ringOn") ?: false)
-                    editor.putInt("flutter.shared_alarm_offset", call.argument<Int>("personalOffsetMinutes") ?: 0)
-                    editor.putString("flutter.shared_alarm_id", alarmID)
-                    editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
-                    
-                    // Calculate and store alarm time
-                    val calendar = Calendar.getInstance()
-                    calendar.timeInMillis = triggerAtMillis
-                    val timeFormat = SimpleDateFormat("HH:mm", Locale.ROOT)
-                    val alarmTime = call.argument<String>("alarmTime") ?: timeFormat.format(calendar.time)
-                    editor.putString("flutter.shared_alarm_time", alarmTime)
-                    
-                    // Store alarm configuration
-                    editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
-                    editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
-                    editor.putString("flutter.shared_alarm_location_data", location)
-                    editor.putInt("flutter.shared_alarm_location_condition", locationConditionType)
-                    editor.putInt("flutter.shared_alarm_weather", if (isWeatherEnabled) 1 else 0)
-                    editor.putString("flutter.shared_alarm_weather_types", weatherTypes)
-                    editor.putInt("flutter.shared_alarm_weather_condition", weatherConditionType)
-                    
-                    Log.d("Scheduling shared alarm", "Time to ring: $intervalToAlarm, locationCondition: $locationConditionType, weatherCondition: $weatherConditionType")
+                    synchronized(AlarmUtils.sharedSlotLock) {
+                        val nextVersion =
+                            sharedPreferences.getLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, 0L) + 1L
+                        editor.putBoolean("flutter.has_active_shared_alarm", true)
+                        editor.putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, nextVersion)
+                        editor.putString("flutter.shared_alarm_days", call.argument<String>("repeatDays"))
+                        editor.putString("flutter.shared_alarm_base_days", call.argument<String>("baseDays"))
+                        editor.putString("flutter.shared_alarm_date", call.argument<String>("alarmDate"))
+                        editor.putBoolean("flutter.shared_alarm_ring_on", call.argument<Boolean>("ringOn") ?: false)
+                        editor.putInt("flutter.shared_alarm_offset", call.argument<Int>("personalOffsetMinutes") ?: 0)
+                        editor.putString("flutter.shared_alarm_id", alarmID)
+                        editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
+
+                        // Calculate and store alarm time
+                        val calendar = Calendar.getInstance()
+                        calendar.timeInMillis = triggerAtMillis
+                        val timeFormat = SimpleDateFormat("HH:mm", Locale.ROOT)
+                        val alarmTime = call.argument<String>("alarmTime") ?: timeFormat.format(calendar.time)
+                        editor.putString("flutter.shared_alarm_time", alarmTime)
+
+                        // Store alarm configuration
+                        editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
+                        editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
+                        editor.putString("flutter.shared_alarm_location_data", location)
+                        editor.putInt("flutter.shared_alarm_location_condition", locationConditionType)
+                        editor.putInt("flutter.shared_alarm_weather", if (isWeatherEnabled) 1 else 0)
+                        editor.putString("flutter.shared_alarm_weather_types", weatherTypes)
+                        editor.putInt("flutter.shared_alarm_weather_condition", weatherConditionType)
+
+                        Log.d("Scheduling shared alarm", "Time to ring: $intervalToAlarm, locationCondition: $locationConditionType, weatherCondition: $weatherConditionType")
+
+                        AlarmUtils.scheduleAlarm(
+                            context,
+                            intervalToAlarm,
+                            if (isActivityEnabled) 1 else 0,
+                            if (isLocationEnabled) 1 else 0,
+                            location,
+                            locationConditionType,
+                            if (isWeatherEnabled) 1 else 0,
+                            weatherTypes,
+                            weatherConditionType,
+                            true,
+                            alarmID,
+                            smartControlCombinationType,
+                            triggerAtMillis
+                        )
+                        editor.commit()
+                    }
                 } else {
                     // Store location condition type for local alarms too
                     editor.putInt("flutter.location_condition_type", locationConditionType)
                     editor.putString("flutter.set_location", location)
                     editor.putInt("flutter.weather_condition_type", weatherConditionType)
-                    
+
                     Log.d("Scheduling local alarm", "Time to ring: $intervalToAlarm, locationCondition: $locationConditionType, weatherCondition: $weatherConditionType")
+
+                    AlarmUtils.scheduleAlarm(
+                        context,
+                        intervalToAlarm,
+                        if (isActivityEnabled) 1 else 0,
+                        if (isLocationEnabled) 1 else 0,
+                        location,
+                        locationConditionType,
+                        if (isWeatherEnabled) 1 else 0,
+                        weatherTypes,
+                        weatherConditionType,
+                        false,
+                        alarmID,
+                        smartControlCombinationType,
+                        triggerAtMillis
+                    )
+                    editor.apply()
                 }
-                
-                AlarmUtils.scheduleAlarm(
-                    context,
-                    intervalToAlarm,
-                    if (isActivityEnabled) 1 else 0,
-                    if (isLocationEnabled) 1 else 0,
-                    location,
-                    locationConditionType,
-                    if (isWeatherEnabled) 1 else 0,
-                    weatherTypes,
-                    weatherConditionType,
-                    isSharedAlarm,
-                    alarmID,
-                    smartControlCombinationType,
-                    triggerAtMillis
-                )
-                editor.apply()
 
                 if (!isActivityEnabled) {
                     cancelActivityMonitor(isSharedAlarm)
@@ -336,27 +367,9 @@ class MainActivity : FlutterActivity() {
                 
                 result.success("Alarm canceled by ID")
             } else if (call.method == "clearSharedAlarmCache") {
-                // Clear shared alarm cache
                 val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                val editor = sharedPreferences.edit()
-                editor.putBoolean("flutter.has_active_shared_alarm", false)
-                editor.remove("flutter.shared_alarm_time")
-                editor.remove("flutter.shared_alarm_id")
-                editor.remove("flutter.shared_alarm_trigger_at_ms")
-                editor.remove("flutter.shared_alarm_days")
-                editor.remove("flutter.shared_alarm_base_days")
-                editor.remove("flutter.shared_alarm_date")
-                editor.remove("flutter.shared_alarm_ring_on")
-                editor.remove("flutter.shared_alarm_offset")
-                editor.remove("flutter.shared_alarm_activity")
-                editor.remove("flutter.shared_alarm_location")
-                editor.remove("flutter.shared_alarm_location_data")
-                editor.remove("flutter.shared_alarm_location_condition")
-                editor.remove("flutter.shared_alarm_weather")
-                editor.remove("flutter.shared_alarm_weather_types")
-                editor.remove("flutter.shared_alarm_weather_condition")
-                editor.apply()
-                
+                AlarmUtils.clearSharedAlarmSlot(sharedPreferences)
+
                 Log.d("MainActivity", "Cleared shared alarm cache")
                 result.success(null)
             } else if (call.method == "showAlarmUpdateNotification") {
@@ -421,28 +434,29 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun cancelAllAlarms() {
-        
         cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
-        cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
         cancelActivityMonitor(false)
-        cancelActivityMonitor(true)
-        
-        
-        clearSharedAlarmData()
-        
-        lastScheduledAlarmTime = 0
-        lastScheduledAlarmType = ""
-        
-        Log.d("MainActivity", "All alarms canceled")
-    }
-    
-    private fun cancelSpecificAlarm(isShared: Boolean) {
-        Log.d("MainActivity", "===== CANCELING SPECIFIC ALARM: ${if (isShared) "SHARED" else "LOCAL"} =====")
-        
-        if (isShared) {
+        synchronized(AlarmUtils.sharedSlotLock) {
             cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
             cancelActivityMonitor(true)
-            clearSharedAlarmData() // Clear shared alarm data since it just rang
+            clearSharedAlarmDataLocked()
+        }
+
+        lastScheduledAlarmTime = 0
+        lastScheduledAlarmType = ""
+
+        Log.d("MainActivity", "All alarms canceled")
+    }
+
+    private fun cancelSpecificAlarm(isShared: Boolean) {
+        Log.d("MainActivity", "===== CANCELING SPECIFIC ALARM: ${if (isShared) "SHARED" else "LOCAL"} =====")
+
+        if (isShared) {
+            synchronized(AlarmUtils.sharedSlotLock) {
+                cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
+                cancelActivityMonitor(true)
+                clearSharedAlarmDataLocked()
+            }
             Log.d("MainActivity", "Shared alarm canceled - Local alarms should be preserved")
             
             
@@ -488,25 +502,10 @@ class MainActivity : FlutterActivity() {
         }
     }
     
-    private fun clearSharedAlarmData() {
+    private fun clearSharedAlarmDataLocked() {
         val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove("flutter.shared_alarm_trigger_at_ms")
-        editor.remove("flutter.shared_alarm_days")
-        editor.remove("flutter.shared_alarm_base_days")
-        editor.remove("flutter.shared_alarm_date")
-        editor.remove("flutter.shared_alarm_ring_on")
-        editor.remove("flutter.shared_alarm_offset")
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.apply()
-        
+        AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)
+
         Log.d("MainActivity", "Cleared shared alarm data")
     }
     
