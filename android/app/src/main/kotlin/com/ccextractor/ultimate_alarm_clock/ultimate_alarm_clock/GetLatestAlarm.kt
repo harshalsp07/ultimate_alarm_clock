@@ -157,14 +157,25 @@ internal fun computeLocalAlarmIntervalMillis(
     return if (nextDif > -1L) nextDif else null
 }
 
+private val SEVEN_DAY_MASK = Regex("""[01]{7}""")
+private val TIME_HH_MM = Regex("""(?:[01]?\d|2[0-3]):[0-5]\d""")
+
+internal data class ResolvedSharedSchedule(
+    val days: String,
+    val intervalMillis: Long,
+    val migratedBaseDays: String? = null,
+    val migratedAlarmDate: String? = null,
+    val migratedRingOn: Boolean? = null,
+    val migratedOffsetMinutes: Int? = null
+)
+
 // A time-only push already includes the member's offset. Reconstruct the
 // calendar shift from that wall time, always starting from the owner's days.
 internal fun editedSharedSchedule(
     time: String, baseDays: String, baseDate: String, ringOn: Boolean,
     offsetMinutes: Int, now: Calendar
 ): Pair<String, Long>? {
-    if (!Regex("""[01]{7}""").matches(baseDays) ||
-        !Regex("""(?:[01]?\d|2[0-3]):[0-5]\d""").matches(time)) return null
+    if (!SEVEN_DAY_MASK.matches(baseDays) || !TIME_HH_MM.matches(time)) return null
     val minutes = time.substringBefore(':').toInt() * 60 + time.substringAfter(':').toInt()
     val shift = -Math.floorDiv(minutes - offsetMinutes, 1440)
     val index = Math.floorMod(-shift, 7)
@@ -193,20 +204,120 @@ internal fun editedSharedSchedule(
     return days to interval
 }
 
+private fun recoverLegacyRingOnDate(
+    triggerAtMillis: Long,
+    days: String,
+    now: Calendar
+): String? {
+    if (triggerAtMillis <= now.timeInMillis) return null
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+        timeZone = now.timeZone
+    }
+    val savedDate = dateFormat.format(Date(triggerAtMillis))
+    if (!SEVEN_DAY_MASK.matches(days) || !days.contains('1')) {
+        return savedDate
+    }
+    val savedTime = SimpleDateFormat("HH:mm", Locale.ROOT).apply {
+        timeZone = now.timeZone
+    }.format(Date(triggerAtMillis))
+    val expectedRepeatInterval = computeLocalAlarmIntervalMillis(
+        savedTime, days, "", 0, now
+    ) ?: return savedDate
+    val expectedRepeatDate = dateFormat.format(Date(now.timeInMillis + expectedRepeatInterval))
+    return if (savedDate != expectedRepeatDate) savedDate else null
+}
+
 // Legacy caches have only the last occurrence and the member's repeat days.
 internal fun computeEditedSharedIntervalMillis(
     time: String, triggerAtMillis: Long, days: String, now: Calendar
 ): Long {
-    if (days.contains('1')) {
+    val hasValidRepeats = SEVEN_DAY_MASK.matches(days) && days.contains('1')
+    val recoveredDate = recoverLegacyRingOnDate(triggerAtMillis, days, now)
+    if (recoveredDate != null) {
+        return computeLocalAlarmIntervalMillis(
+            time,
+            if (hasValidRepeats) days else "0000000",
+            recoveredDate,
+            1,
+            now
+        ) ?: -1L
+    }
+    if (hasValidRepeats) {
         return computeLocalAlarmIntervalMillis(time, days, "", 0, now) ?: -1L
     }
-    if (triggerAtMillis > now.timeInMillis) {
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
-            timeZone = now.timeZone
-        }.format(java.util.Date(triggerAtMillis))
-        return computeLocalAlarmIntervalMillis(time, "0000000", date, 1, now) ?: -1L
-    }
     return computeSharedAlarmIntervalMillis(time, 0L, now, true)
+}
+
+internal fun resolveEditedSharedSchedule(
+    newAlarmTime: String,
+    pushData: Map<String, String>,
+    cachedBaseDays: String?,
+    cachedDays: String,
+    cachedAlarmDate: String,
+    cachedRingOn: Boolean,
+    cachedOffsetMinutes: Int,
+    cachedTriggerAtMillis: Long,
+    now: Calendar
+): ResolvedSharedSchedule? {
+    val pushBaseDays = pushData["baseDays"]?.trim()?.takeIf { SEVEN_DAY_MASK.matches(it) }
+    val pushAlarmDate =
+        if (pushData.containsKey("alarmDate")) pushData["alarmDate"].orEmpty().trim() else null
+    val pushRingOn = when (pushData["ringOn"]?.trim()?.lowercase(Locale.ROOT)) {
+        "true", "1" -> true
+        "false", "0" -> false
+        else -> null
+    }
+    val pushOffsetMinutes = pushData["personalOffsetMinutes"]?.trim()?.toIntOrNull()
+
+    val effectiveBaseDays =
+        pushBaseDays ?: cachedBaseDays?.trim()?.takeIf { SEVEN_DAY_MASK.matches(it) }
+    val effectiveAlarmDate = pushAlarmDate ?: cachedAlarmDate
+    val effectiveRingOn = pushRingOn ?: cachedRingOn
+
+    if (effectiveBaseDays != null) {
+        val (days, interval) = editedSharedSchedule(
+            newAlarmTime,
+            effectiveBaseDays,
+            effectiveAlarmDate,
+            effectiveRingOn,
+            pushOffsetMinutes ?: cachedOffsetMinutes,
+            now
+        ) ?: return null
+        return ResolvedSharedSchedule(
+            days = days,
+            intervalMillis = interval,
+            migratedBaseDays = pushBaseDays,
+            migratedAlarmDate = pushAlarmDate,
+            migratedRingOn = pushRingOn,
+            migratedOffsetMinutes = pushOffsetMinutes
+        )
+    }
+
+    val hasValidRepeats = SEVEN_DAY_MASK.matches(cachedDays) && cachedDays.contains('1')
+    if (effectiveRingOn && effectiveAlarmDate.isNotBlank()) {
+        val effectiveDays = if (hasValidRepeats) cachedDays else "0000000"
+        val interval = computeLocalAlarmIntervalMillis(
+            newAlarmTime, effectiveDays, effectiveAlarmDate, 1, now
+        ) ?: return null
+        return ResolvedSharedSchedule(
+            days = cachedDays,
+            intervalMillis = interval,
+            migratedAlarmDate = pushAlarmDate,
+            migratedRingOn = pushRingOn
+        )
+    }
+
+    val recoveredDate = recoverLegacyRingOnDate(cachedTriggerAtMillis, cachedDays, now)
+    val interval = computeEditedSharedIntervalMillis(
+        newAlarmTime, cachedTriggerAtMillis, cachedDays, now
+    )
+    if (interval <= 0L) return null
+    return ResolvedSharedSchedule(
+        days = cachedDays,
+        intervalMillis = interval,
+        migratedAlarmDate = if (hasValidRepeats) recoveredDate else pushAlarmDate,
+        migratedRingOn = if (hasValidRepeats && recoveredDate != null) true else pushRingOn
+    )
 }
 
 internal fun computeSharedAlarmIntervalMillis(

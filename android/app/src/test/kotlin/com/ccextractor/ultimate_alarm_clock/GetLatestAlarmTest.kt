@@ -328,12 +328,16 @@ class GetLatestAlarmTest {
     @Test
     fun sharedAlarmCacheUsesPersistedTriggerTimestampWithLegacyFallback() {
         val monday0700 = cal(2026, 12, 7, 7, 0)
+        val monday0800TriggerMs = cal(2026, 12, 7, 8, 0).timeInMillis
         val friday0800TriggerMs = cal(2026, 12, 11, 8, 0).timeInMillis
 
         assertEquals(hoursMs(98), computeEditedSharedIntervalMillis(
             "09:00", friday0800TriggerMs, "0000000", monday0700
         ))
         assertEquals(hoursMs(2), computeEditedSharedIntervalMillis(
+            "09:00", monday0800TriggerMs, "0100010", monday0700
+        ))
+        assertEquals(hoursMs(98), computeEditedSharedIntervalMillis(
             "09:00", friday0800TriggerMs, "0100010", monday0700
         ))
         assertEquals(-1L, computeEditedSharedIntervalMillis(
@@ -517,5 +521,111 @@ class GetLatestAlarmTest {
         assertFalse(canCommitSharedSlotEdit(snapshot.copy(version = 4L), "shared-A", 3L))
         assertFalse(canCommitSharedSlotEdit(snapshot.copy(alarmId = "shared-B", version = 4L), "shared-A", 3L))
         assertFalse(canCommitSharedSlotEdit(snapshot.copy(active = false), "shared-A", 3L))
+    }
+
+    @Test
+    fun legacyCacheMigratesBaseScheduleFromReschedulePush() {
+        val mondayNoon = cal(2026, 12, 7, 12, 0)
+        val tue0015TriggerMs = cal(2026, 12, 8, 0, 15).timeInMillis
+        val schedule = resolveEditedSharedSchedule(
+            newAlarmTime = "23:15",
+            pushData = mapOf(
+                "baseDays" to "0100000",
+                "alarmDate" to "",
+                "ringOn" to "false",
+                "personalOffsetMinutes" to "30"
+            ),
+            cachedBaseDays = null,
+            cachedDays = "0010000",
+            cachedAlarmDate = "",
+            cachedRingOn = false,
+            cachedOffsetMinutes = 0,
+            cachedTriggerAtMillis = tue0015TriggerMs,
+            now = mondayNoon
+        )
+
+        assertNotNull(schedule)
+        assertEquals("0100000", schedule!!.days)
+        assertEquals(hoursMs(11) + minsMs(15), schedule.intervalMillis)
+        assertEquals("0100000", schedule.migratedBaseDays)
+        assertEquals("", schedule.migratedAlarmDate)
+        assertEquals(false, schedule.migratedRingOn)
+        assertEquals(30, schedule.migratedOffsetMinutes)
+    }
+
+    @Test
+    fun legacyCacheRecoversRingOnDateOverRepeatScheduleWithoutBaseDays() {
+        val thursdayNoon = cal(2026, 12, 10, 12, 0)
+        val friday0800TriggerMs = cal(2026, 12, 11, 8, 0).timeInMillis
+
+        assertEquals(
+            hoursMs(21),
+            computeEditedSharedIntervalMillis(
+                "09:00", friday0800TriggerMs, "0010000", thursdayNoon
+            )
+        )
+
+        val recovered = resolveEditedSharedSchedule(
+            newAlarmTime = "09:00",
+            pushData = emptyMap(),
+            cachedBaseDays = null,
+            cachedDays = "0010000",
+            cachedAlarmDate = "",
+            cachedRingOn = false,
+            cachedOffsetMinutes = 0,
+            cachedTriggerAtMillis = friday0800TriggerMs,
+            now = thursdayNoon
+        )
+        assertNotNull(recovered)
+        assertEquals("0010000", recovered!!.days)
+        assertEquals(hoursMs(21), recovered.intervalMillis)
+        assertEquals("2026-12-11", recovered.migratedAlarmDate)
+        assertEquals(true, recovered.migratedRingOn)
+
+        val subsequent = resolveEditedSharedSchedule(
+            newAlarmTime = "10:00",
+            pushData = emptyMap(),
+            cachedBaseDays = null,
+            cachedDays = recovered.days,
+            cachedAlarmDate = recovered.migratedAlarmDate!!,
+            cachedRingOn = recovered.migratedRingOn!!,
+            cachedOffsetMinutes = 0,
+            cachedTriggerAtMillis = thursdayNoon.timeInMillis + recovered.intervalMillis,
+            now = cal(2026, 12, 10, 13, 0)
+        )
+        assertNotNull(subsequent)
+        assertEquals(hoursMs(21), subsequent!!.intervalMillis)
+
+        val afterRingOnDatePassed = resolveEditedSharedSchedule(
+            newAlarmTime = "09:00",
+            pushData = emptyMap(),
+            cachedBaseDays = null,
+            cachedDays = recovered.days,
+            cachedAlarmDate = recovered.migratedAlarmDate,
+            cachedRingOn = recovered.migratedRingOn,
+            cachedOffsetMinutes = 0,
+            cachedTriggerAtMillis = friday0800TriggerMs,
+            now = cal(2026, 12, 13, 12, 0)
+        )
+        assertNotNull(afterRingOnDatePassed)
+        assertEquals(hoursMs(45), afterRingOnDatePassed!!.intervalMillis)
+
+        val tuesday0700 = cal(2026, 12, 8, 7, 0)
+        val tuesday0800TriggerMs = cal(2026, 12, 8, 8, 0).timeInMillis
+        val repeatOnlyAdvance = resolveEditedSharedSchedule(
+            newAlarmTime = "06:00",
+            pushData = emptyMap(),
+            cachedBaseDays = null,
+            cachedDays = "0010000",
+            cachedAlarmDate = "",
+            cachedRingOn = false,
+            cachedOffsetMinutes = 0,
+            cachedTriggerAtMillis = tuesday0800TriggerMs,
+            now = tuesday0700
+        )
+        assertNotNull(repeatOnlyAdvance)
+        assertEquals(hoursMs(167), repeatOnlyAdvance!!.intervalMillis)
+        assertNull(repeatOnlyAdvance.migratedAlarmDate)
+        assertNull(repeatOnlyAdvance.migratedRingOn)
     }
 }

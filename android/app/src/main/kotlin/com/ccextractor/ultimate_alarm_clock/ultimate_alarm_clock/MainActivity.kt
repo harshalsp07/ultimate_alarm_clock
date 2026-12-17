@@ -102,6 +102,7 @@ class MainActivity : FlutterActivity() {
         val intent = intent
         val hasAlarmExtras = intent != null && (
             intent.hasExtra(EXTRA_KEY) ||
+                intent.hasExtra(ALARM_TYPE) ||
                 intent.hasExtra(SHARED_ALARM_KEY) ||
                 intent.hasExtra("alarmID") ||
                 intent.hasExtra(AlarmUtils.EXTRA_RING_TOKEN)
@@ -138,6 +139,7 @@ class MainActivity : FlutterActivity() {
 
             val cleanIntent = Intent(intent)
             cleanIntent.removeExtra(EXTRA_KEY)
+            cleanIntent.removeExtra(ALARM_TYPE)
             cleanIntent.removeExtra(SHARED_ALARM_KEY)
             cleanIntent.removeExtra("alarmID")
             cleanIntent.removeExtra(AlarmUtils.EXTRA_RING_TOKEN)
