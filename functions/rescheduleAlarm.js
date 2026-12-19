@@ -34,25 +34,40 @@ export const rescheduleAlarm = onCall(async (request, context) => {
     const updatedMainAlarmTime = alarmData.alarmTime || alarmData.mainAlarmTime;
     logger.info(`🕐 Using updated main alarm time: ${updatedMainAlarmTime}`);
 
+    let baseDays = "";
+    if (Array.isArray(alarmData.days) && alarmData.days.length === 7) {
+      baseDays = [alarmData.days[6], ...alarmData.days.slice(0, 6)]
+          .map((day) => (day ? "1" : "0"))
+          .join("");
+    }
+    const alarmDate = typeof alarmData.alarmDate === "string" ?
+      alarmData.alarmDate.trim() :
+      "";
+    const ringOn =
+      (alarmData.ringOn === true || alarmData.ringOn === 1).toString();
+    const updateTime = alarmDocSnap.updateTime;
+    const sourceRevision = updateTime ?
+      `${updateTime.seconds}` +
+        updateTime.nanoseconds.toString().padStart(9, "0") :
+      "";
+
     const messages = [];
 
     for (const userOffset of sharedUserOffsetDetails) {
       const userId = userOffset.userId;
 
       let triggerTimeForUser = updatedMainAlarmTime;
+      let personalOffsetMinutes = 0;
+      const offsetMinutes = Math.trunc(Number(userOffset.offsetDuration));
 
-      if (userOffset.offsetDuration && userOffset.offsetDuration > 0) {
+      if (Number.isFinite(offsetMinutes) && offsetMinutes > 0) {
+        personalOffsetMinutes = userOffset.isOffsetBefore ?
+          -offsetMinutes :
+          offsetMinutes;
         const [hours, minutes] = updatedMainAlarmTime.split(":").map(Number);
-        let totalMinutes = hours * 60 + minutes;
+        let totalMinutes = hours * 60 + minutes + personalOffsetMinutes;
 
-        if (userOffset.isOffsetBefore) {
-          totalMinutes -= userOffset.offsetDuration;
-        } else {
-          totalMinutes += userOffset.offsetDuration;
-        }
-
-        if (totalMinutes < 0) totalMinutes += 24 * 60;
-        if (totalMinutes >= 24 * 60) totalMinutes -= 24 * 60;
+        totalMinutes = ((totalMinutes % 1440) + 1440) % 1440;
 
         const newHours = Math.floor(totalMinutes / 60);
         const newMinutes = totalMinutes % 60;
@@ -72,6 +87,25 @@ export const rescheduleAlarm = onCall(async (request, context) => {
         continue;
       }
 
+      const payload = {
+        type: "rescheduleAlarm",
+        alarmId: firestoreAlarmId,
+        firestoreAlarmId: firestoreAlarmId,
+        newAlarmTime: triggerTimeForUser,
+        ownerName: changedUserName,
+        isLocation: alarmData.isLocationEnabled.toString(),
+        isActivity: alarmData.isActivityEnabled.toString(),
+        isWeather: alarmData.isWeatherEnabled.toString(),
+        location: alarmData.location,
+        weatherTypes: JSON.stringify(alarmData.weatherTypes),
+        triggerTime: triggerTimeForUser,
+        baseDays,
+        alarmDate,
+        ringOn,
+        personalOffsetMinutes: personalOffsetMinutes.toString(),
+        sourceRevision,
+      };
+
       let message;
 
       if (userId === changedByUserId) {
@@ -88,40 +122,14 @@ export const rescheduleAlarm = onCall(async (request, context) => {
               aps: {contentAvailable: true},
             },
           },
-          data: {
-            silent: "true",
-            type: "rescheduleAlarm",
-            alarmId: firestoreAlarmId,
-            firestoreAlarmId: firestoreAlarmId,
-            newAlarmTime: triggerTimeForUser,
-            ownerName: changedUserName,
-            isLocation: alarmData.isLocationEnabled.toString(),
-            isActivity: alarmData.isActivityEnabled.toString(),
-            isWeather: alarmData.isWeatherEnabled.toString(),
-            location: alarmData.location,
-            weatherTypes: JSON.stringify(alarmData.weatherTypes),
-            triggerTime: triggerTimeForUser,
-          },
+          data: {silent: "true", ...payload},
         };
       } else {
         message = {
           token,
           android: {
             priority: "high",
-            data: {
-              silent: "false",
-              type: "rescheduleAlarm",
-              alarmId: firestoreAlarmId,
-              firestoreAlarmId: firestoreAlarmId,
-              newAlarmTime: triggerTimeForUser,
-              ownerName: changedUserName,
-              isLocation: alarmData.isLocationEnabled.toString(),
-              isActivity: alarmData.isActivityEnabled.toString(),
-              isWeather: alarmData.isWeatherEnabled.toString(),
-              location: alarmData.location,
-              weatherTypes: JSON.stringify(alarmData.weatherTypes),
-              triggerTime: triggerTimeForUser,
-            },
+            data: {silent: "false", ...payload},
             notification: {
               title: "Shared Alarm Updated! 🔔",
               body: `${changedUserName} updated the alarm time to ` +
@@ -147,20 +155,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
               },
             },
           },
-          data: {
-            silent: "false",
-            type: "rescheduleAlarm",
-            alarmId: firestoreAlarmId,
-            firestoreAlarmId: firestoreAlarmId,
-            newAlarmTime: triggerTimeForUser,
-            ownerName: changedUserName,
-            isLocation: alarmData.isLocationEnabled.toString(),
-            isActivity: alarmData.isActivityEnabled.toString(),
-            isWeather: alarmData.isWeatherEnabled.toString(),
-            location: alarmData.location,
-            weatherTypes: JSON.stringify(alarmData.weatherTypes),
-            triggerTime: triggerTimeForUser,
-          },
+          data: {silent: "false", ...payload},
         };
       }
 
@@ -170,20 +165,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
         token,
         android: {
           priority: "high",
-          data: {
-            silent: "true",
-            type: "rescheduleAlarm",
-            alarmId: firestoreAlarmId,
-            firestoreAlarmId: firestoreAlarmId,
-            newAlarmTime: triggerTimeForUser,
-            ownerName: changedUserName,
-            isLocation: alarmData.isLocationEnabled.toString(),
-            isActivity: alarmData.isActivityEnabled.toString(),
-            isWeather: alarmData.isWeatherEnabled.toString(),
-            location: alarmData.location,
-            weatherTypes: JSON.stringify(alarmData.weatherTypes),
-            triggerTime: triggerTimeForUser,
-          },
+          data: {silent: "true", ...payload},
         },
         apns: {
           headers: {
@@ -196,20 +178,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
             },
           },
         },
-        data: {
-          silent: "true",
-          type: "rescheduleAlarm",
-          alarmId: firestoreAlarmId,
-          firestoreAlarmId: firestoreAlarmId,
-          newAlarmTime: triggerTimeForUser,
-          ownerName: changedUserName,
-          isLocation: alarmData.isLocationEnabled.toString(),
-          isActivity: alarmData.isActivityEnabled.toString(),
-          isWeather: alarmData.isWeatherEnabled.toString(),
-          location: alarmData.location,
-          weatherTypes: JSON.stringify(alarmData.weatherTypes),
-          triggerTime: triggerTimeForUser,
-        },
+        data: {silent: "true", ...payload},
       };
 
       messages.push(dataOnlyMessage);

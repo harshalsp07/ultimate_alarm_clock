@@ -976,13 +976,16 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                               (await Permission
                                   .ignoreBatteryOptimizations.isGranted)) {
                             if (!controller.homeController.isProfile.value) {
+                              final schedule =
+                                  controller.getTimezoneAwareSchedule();
+                              final localTime = schedule.time;
                               if (controller.userModel.value != null) {
                                 controller.userOffsetDetails.value = {
                                   'userId': controller.userId.value,
                                   'offsettedTime': Utils.timeOfDayToString(
                                     TimeOfDay.fromDateTime(
                                       Utils.calculateOffsetAlarmTime(
-                                        controller.selectedTime.value,
+                                        localTime,
                                         controller.isOffsetBefore.value,
                                         controller.offsetDuration.value,
                                       ),
@@ -1018,11 +1021,9 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 ownerName: controller.ownerName.value,
                                 activityInterval:
                                     controller.activityInterval.value * 60000,
-                                days: controller.repeatDays.toList(),
+                                days: schedule.days,
                                 alarmTime: Utils.timeOfDayToString(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(localTime),
                                 ),
                                 mainAlarmTime: Utils.timeOfDayToString(
                                   TimeOfDay.fromDateTime(
@@ -1031,14 +1032,12 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 ),
                                 intervalToAlarm: Utils.getMillisecondsToAlarm(
                                   DateTime.now(),
-                                  controller.selectedTime.value,
+                                  localTime,
                                 ),
                                 isActivityEnabled:
                                     controller.isActivityenabled.value,
                                 minutesSinceMidnight: Utils.timeOfDayToInt(
-                                  TimeOfDay.fromDateTime(
-                                    controller.selectedTime.value,
-                                  ),
+                                  TimeOfDay.fromDateTime(localTime),
                                 ),
                                 isLocationEnabled:
                                     controller.isLocationEnabled.value,
@@ -1076,7 +1075,7 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                     controller.customRingtoneName.value,
                                 activityMonitor:
                                     controller.isActivityMonitorenabled.value,
-                                alarmDate: controller.selectedDate.value
+                                alarmDate: schedule.date
                                     .toString()
                                     .substring(0, 11),
                                 profile: controller
@@ -1091,6 +1090,9 @@ class AddOrUpdateAlarmView extends GetView<AddOrUpdateAlarmController> {
                                 sunriseDuration: controller.sunriseDuration.value,
                                 sunriseIntensity: controller.sunriseIntensity.value,
                                 sunriseColorScheme: controller.sunriseColorScheme.value,
+                                timezoneId: controller.selectedTimezoneId.value,
+                                isTimezoneEnabled: controller.isTimezoneEnabled.value,
+                                targetTimezoneOffset: controller.targetTimezoneOffset.value,
                               );
 
                               // Adding offset details to the database if

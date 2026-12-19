@@ -14,9 +14,9 @@ import android.os.CountDownTimer
 import androidx.core.app.NotificationCompat
 import com.ccextractor.ultimate_alarm_clock.getLatestTimer
 import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.AlarmUtils
+import com.ccextractor.ultimate_alarm_clock.ultimate_alarm_clock.canCommitSharedSlotEdit
 import com.ccextractor.ultimate_alarm_clock.LogDatabaseHelper
 import android.util.Log
-import java.util.Calendar
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -31,7 +31,18 @@ class BootReceiver : BroadcastReceiver() {
            val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val profile = sharedPreferences.getString("flutter.profile", "Default")
 
-            val nextLocalAlarm = determineNextAlarm(context, profile ?: "Default")
+            try {
+                rescheduleLocalAlarm(context, profile ?: "Default")
+            } catch (e: Exception) {
+                Log.e("BootReceiver", "Failed to restore local alarm", e)
+            }
+            rescheduleSharedAlarmAfterBoot(context, sharedPreferences)
+            rescheduleTimerAfterBoot(context)
+        }
+    }
+
+    private fun rescheduleLocalAlarm(context: Context, profile: String) {
+            val nextLocalAlarm = determineNextAlarm(context, profile)
             val logdbHelper = LogDatabaseHelper(context)
             
             if (nextLocalAlarm != null) {
@@ -49,7 +60,7 @@ class BootReceiver : BroadcastReceiver() {
                         nextLocalAlarm["weatherTypes"] as String,
                         nextLocalAlarm["weatherConditionType"] as? Int ?: 2,
                         false,
-                        ""
+                        nextLocalAlarm["alarmID"] as? String ?: ""
                     )
                     Log.d("BootReceiver", "✅ Rescheduled local alarm after boot")
                     logdbHelper.insertLog(
@@ -68,12 +79,6 @@ class BootReceiver : BroadcastReceiver() {
                 )
             }
             
-            // Reschedule shared alarms
-            rescheduleSharedAlarmAfterBoot(context, sharedPreferences)
-            
-            // Reschedule timers
-            rescheduleTimerAfterBoot(context)
-        }
     }
     
     private fun determineNextAlarm(context: Context, profile: String): Map<String, Any>? {
@@ -87,59 +92,96 @@ class BootReceiver : BroadcastReceiver() {
     
     private fun rescheduleSharedAlarmAfterBoot(context: Context, sharedPreferences: android.content.SharedPreferences) {
         try {
-            // Check if we have an active shared alarm stored
-            val hasActiveSharedAlarm = sharedPreferences.getBoolean("flutter.has_active_shared_alarm", false)
-           
-            if (!hasActiveSharedAlarm) {
-                Log.d("BootReceiver", "❌ No active shared alarm found in preferences")
+            var persistError: String? = null
+            val restored: Pair<String, String>? = synchronized(AlarmUtils.sharedSlotLock) {
+                val snapshot = AlarmUtils.readSharedSlotSnapshot(sharedPreferences)
+
+                if (!snapshot.active) {
+                    Log.d("BootReceiver", "❌ No active shared alarm found in preferences")
+                    return@synchronized null
+                }
+
+                val sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
+                val sharedAlarmId = snapshot.alarmId
+                val triggerAtMillis = sharedPreferences.getLong("flutter.shared_alarm_trigger_at_ms", 0L)
+
+                if (sharedAlarmTime == null || sharedAlarmId.isEmpty()) {
+                    Log.d("BootReceiver", "❌ Missing shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
+                    return@synchronized null
+                }
+
+                Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
+
+                val repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
+                val hasKnownMask = hasValidRepeatMask(repeatDays)
+                val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
+                val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
+                val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
+                val locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
+                val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0)
+                val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
+                val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
+
+                Log.d("BootReceiver", "🔧 Rescheduling shared alarm with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
+
+                val restoredTrigger = scheduleSharedAlarmWithExpiryRetry(
+                    sharedAlarmTime = sharedAlarmTime,
+                    triggerAtMillis = triggerAtMillis,
+                    repeatDays = repeatDays
+                ) { intervalToAlarm, scheduledTriggerAtMillis ->
+                    AlarmUtils.scheduleAlarm(
+                        context,
+                        intervalToAlarm,
+                        isActivityEnabled,
+                        isLocationEnabled,
+                        location,
+                        locationConditionType,
+                        isWeatherEnabled,
+                        weatherTypes,
+                        weatherConditionType,
+                        true,
+                        sharedAlarmId,
+                        triggerAtMillis = scheduledTriggerAtMillis
+                    )
+                }
+                val current = AlarmUtils.readSharedSlotSnapshot(sharedPreferences)
+                if (!canCommitSharedSlotEdit(current, sharedAlarmId, snapshot.version)) {
+                    Log.d("BootReceiver", "⚠️ Shared alarm slot changed during boot restoration, skipping stale commit")
+                    return@synchronized null
+                }
+                if (restoredTrigger == null) {
+                    Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
+                    if (!AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)) {
+                        persistError = "Failed to clear expired shared alarm slot (ID: $sharedAlarmId)"
+                    }
+                    return@synchronized null
+                }
+                if (hasKnownMask) {
+                    val saved = sharedPreferences.edit()
+                        .putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger)
+                        .putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, snapshot.version + 1L)
+                        .commit()
+                    if (!saved) {
+                        persistError = "Failed to persist restored shared alarm (ID: $sharedAlarmId)"
+                        return@synchronized null
+                    }
+                }
+                sharedAlarmId to sharedAlarmTime
+            }
+            persistError?.let { error ->
+                Log.e("BootReceiver", "❌ $error")
+                LogDatabaseHelper(context).insertLog(
+                    error,
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.DEV,
+                    hasRung = 0
+                )
                 return
             }
-            
-            val sharedAlarmTime = sharedPreferences.getString("flutter.shared_alarm_time", null)
-            val sharedAlarmId = sharedPreferences.getString("flutter.shared_alarm_id", null)
-            
-            if (sharedAlarmTime == null || sharedAlarmId == null) {
-                Log.d("BootReceiver", "❌ Missing shared alarm data: time=$sharedAlarmTime, id=$sharedAlarmId")
-                return
-            }
-            
-            Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime")
-            
-            val intervalToAlarm = calculateTimeToAlarm(sharedAlarmTime)
-            
-            if (intervalToAlarm <= 0) {
-                Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
-                clearSharedAlarmData(context)
-                return
-            }
-            
-            val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
-            val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
-            val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
-            val locationConditionType = sharedPreferences.getInt("flutter.shared_alarm_location_condition", 2)
-            val isWeatherEnabled = sharedPreferences.getInt("flutter.shared_alarm_weather", 0)
-            val weatherTypes = sharedPreferences.getString("flutter.shared_alarm_weather_types", "[]") ?: "[]"
-            val weatherConditionType = sharedPreferences.getInt("flutter.shared_alarm_weather_condition", 2)
-            
-            Log.d("BootReceiver", "🔧 Rescheduling shared alarm with config - activity: $isActivityEnabled, location: $isLocationEnabled, weather: $isWeatherEnabled")
-            
-            AlarmUtils.scheduleAlarm(
-                context,
-                intervalToAlarm,
-                isActivityEnabled,
-                isLocationEnabled,
-                location,
-                locationConditionType,
-                isWeatherEnabled,
-                weatherTypes,
-                weatherConditionType,
-                true,
-                sharedAlarmId
-            )
-            
+            val (sharedAlarmId, sharedAlarmTime) = restored ?: return
+
             Log.d("BootReceiver", "✅ Successfully rescheduled shared alarm: $sharedAlarmTime")
-            
-            // Log the rescheduling
+
             val logdbHelper = LogDatabaseHelper(context)
             logdbHelper.insertLog(
                 "Rescheduled shared alarm after device boot (ID: $sharedAlarmId)",
@@ -161,54 +203,6 @@ class BootReceiver : BroadcastReceiver() {
                 hasRung = 0
             )
         }
-    }
-    
-    private fun calculateTimeToAlarm(alarmTime: String): Long {
-        try {
-            val parts = alarmTime.split(":")
-            if (parts.size != 2) return 0
-            
-            val hour = parts[0].toInt()
-            val minute = parts[1].toInt()
-            
-            val calendar = Calendar.getInstance()
-            val now = Calendar.getInstance()
-            
-            calendar.set(Calendar.HOUR_OF_DAY, hour)
-            calendar.set(Calendar.MINUTE, minute)
-            calendar.set(Calendar.SECOND, 0)
-            calendar.set(Calendar.MILLISECOND, 0)
-            
-            if (calendar.before(now)) {
-                calendar.add(Calendar.DAY_OF_MONTH, 1)
-            }
-            
-            val intervalToAlarm = calendar.timeInMillis - now.timeInMillis
-            Log.d("BootReceiver", "⏰ Calculated interval for alarm $alarmTime: ${intervalToAlarm}ms")
-            
-            return intervalToAlarm
-        } catch (e: Exception) {
-            Log.e("BootReceiver", "❌ Error calculating time to alarm: ${e.message}")
-            return 0
-        }
-    }
-    
-    private fun clearSharedAlarmData(context: Context) {
-        val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val editor = sharedPreferences.edit()
-        editor.putBoolean("flutter.has_active_shared_alarm", false)
-        editor.remove("flutter.shared_alarm_time")
-        editor.remove("flutter.shared_alarm_id")
-        editor.remove("flutter.shared_alarm_activity")
-        editor.remove("flutter.shared_alarm_location")
-        editor.remove("flutter.shared_alarm_location_data")
-        editor.remove("flutter.shared_alarm_location_condition")
-        editor.remove("flutter.shared_alarm_weather")
-        editor.remove("flutter.shared_alarm_weather_types")
-        editor.remove("flutter.shared_alarm_weather_condition")
-        editor.apply()
-        
-        Log.d("BootReceiver", "🧹 Cleared shared alarm data")
     }
 
     private fun rescheduleTimerAfterBoot(context: Context) {

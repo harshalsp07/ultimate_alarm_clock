@@ -254,6 +254,26 @@ class AddOrUpdateAlarmController extends GetxController {
       // For existing alarms, set device timezone as default if no timezone is selected
       if (selectedTimezoneId.value.isEmpty && !isTimezoneEnabled.value) {
         selectedTimezoneId.value = deviceTimezoneId.value;
+      } else if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
+        final baseLocalTime =
+            AlarmModel.toMap(alarmRecord.value)['alarmTime'] as String;
+        final targetSchedule = convertScheduleBetweenTimezones(
+          time: Utils.timeOfDayToDateTime(
+            Utils.stringToTimeOfDay(baseLocalTime),
+          ),
+          date: selectedDate.value,
+          days: alarmRecord.value.days,
+          fromTimezoneId: deviceTimezoneId.value,
+          toTimezoneId: selectedTimezoneId.value,
+        );
+        selectedDate.value = targetSchedule.date;
+        repeatDays.value = targetSchedule.days;
+        daysRepeating.value = Utils.getRepeatDays(repeatDays);
+        if (alarmRecord.value.mainAlarmTime == null ||
+            alarmRecord.value.mainAlarmTime!.isEmpty) {
+          selectedTime.value = targetSchedule.time;
+          _applyTimePickerDisplay(targetSchedule.time);
+        }
       }
     }
     
@@ -274,24 +294,62 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
+  void _applyTimePickerDisplay(DateTime time) {
+    hours.value = time.hour;
+    minutes.value = time.minute;
+    if (settingsController.is24HrsEnabled.value == false) {
+      if (time.hour == 0) {
+        hours.value = 12;
+        meridiemIndex.value = 0;
+      } else if (time.hour == 12) {
+        meridiemIndex.value = 1;
+      } else if (time.hour > 12) {
+        hours.value = time.hour - 12;
+        meridiemIndex.value = 1;
+      } else {
+        meridiemIndex.value = 0;
+      }
+    }
+  }
+
   void toggleTimezone(bool enabled) {
-    isTimezoneEnabled.value = enabled;
+    if (isTimezoneEnabled.value == enabled) return;
     if (!enabled) {
+      final previousTimezoneId = selectedTimezoneId.value;
+      isTimezoneEnabled.value = false;
       selectedTimezoneId.value = deviceTimezoneId.value;
       targetTimezoneOffset.value = 0;
+      if (previousTimezoneId.isNotEmpty) {
+        convertLocalTimeToTargetTimezone(
+          fromTimezoneId: previousTimezoneId,
+          toTimezoneId: deviceTimezoneId.value,
+        );
+      }
     } else {
+      isTimezoneEnabled.value = true;
       updateTimezoneOffset();
       if (selectedTimezoneId.value.isNotEmpty) {
-        convertLocalTimeToTargetTimezone();
+        convertLocalTimeToTargetTimezone(
+          fromTimezoneId: deviceTimezoneId.value,
+          toTimezoneId: selectedTimezoneId.value,
+        );
       }
     }
     updateAlarmTimeForTimezone();
   }
 
   void selectTimezone(String timezoneId) {
+    final previousTimezoneId = selectedTimezoneId.value.isNotEmpty
+        ? selectedTimezoneId.value
+        : deviceTimezoneId.value;
     selectedTimezoneId.value = timezoneId;
     updateTimezoneOffset();
-    convertLocalTimeToTargetTimezone();
+    if (isTimezoneEnabled.value) {
+      convertLocalTimeToTargetTimezone(
+        fromTimezoneId: previousTimezoneId,
+        toTimezoneId: timezoneId,
+      );
+    }
     updateAlarmTimeForTimezone();
   }
 
@@ -301,101 +359,70 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
-  void convertLocalTimeToTargetTimezone() {
-    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) return;
-    
-    try {
-      // Get current selected time as local time
-      final localTime = TimeOfDay.fromDateTime(selectedTime.value);
-      final currentDate = selectedDate.value;
-      
-      // Get timezone locations
-      final localLocation = tz.getLocation(deviceTimezoneId.value);
-      final targetLocation = tz.getLocation(selectedTimezoneId.value);
-      
-      // Calculate the offset difference
-      final now = DateTime.now();
-      final localNow = tz.TZDateTime.now(localLocation);
-      final targetNow = tz.TZDateTime.now(targetLocation);
-      final offsetDifference = targetNow.timeZoneOffset.inMinutes - localNow.timeZoneOffset.inMinutes;
-      
-      // Convert the local time to target timezone by adding the offset
-      final localMinutes = localTime.hour * 60 + localTime.minute;
-      final targetMinutes = localMinutes + offsetDifference;
-      
-      // Handle day overflow/underflow
-      var targetHour = (targetMinutes ~/ 60) % 24;
-      var targetMinute = targetMinutes % 60;
-      
-      // Handle negative minutes
-      if (targetMinute < 0) {
-        targetMinute += 60;
-        targetHour -= 1;
-      }
-      
-      // Handle negative hours
-      if (targetHour < 0) {
-        targetHour += 24;
-      }
-      
-      // Debug output
-      print('🔧 TIMEZONE CONVERSION DEBUG:');
-      print('   Local Time Input: ${localTime.hour}:${localTime.minute}');
-      print('   Local TZ: ${deviceTimezoneId.value} (${localNow.timeZoneOffset})');
-      print('   Target TZ: ${selectedTimezoneId.value} (${targetNow.timeZoneOffset})');
-      print('   Offset Difference: $offsetDifference minutes');
-      print('   Target Time: $targetHour:$targetMinute');
-      
-      // Update selectedTime to show the converted time 
-      selectedTime.value = DateTime(
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetHour,
-        targetMinute,
-      );
-      
-      // Update the time picker display
-      hours.value = targetHour;
-      minutes.value = targetMinute;
-      
-      // Update meridiem for 12-hour format
-      if (settingsController.is24HrsEnabled.value == false) {
-        if (targetHour == 0) {
-          hours.value = 12;
-          meridiemIndex.value = 0;
-        } else if (targetHour == 12) {
-          meridiemIndex.value = 1;
-        } else if (targetHour > 12) {
-          hours.value = targetHour - 12;
-          meridiemIndex.value = 1;
-        } else {
-          meridiemIndex.value = 0;
-        }
-      }
-      
-    } catch (e) {
-      // If conversion fails, keep the original time
-      print('Error converting timezone: $e');
+  void convertLocalTimeToTargetTimezone({
+    String? fromTimezoneId,
+    String? toTimezoneId,
+  }) {
+    if (fromTimezoneId == null &&
+        toTimezoneId == null &&
+        (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty)) {
+      return;
     }
+
+    final sourceTimezone = fromTimezoneId ?? deviceTimezoneId.value;
+    final targetTimezone = toTimezoneId ?? selectedTimezoneId.value;
+    if (sourceTimezone.isEmpty ||
+        targetTimezone.isEmpty ||
+        sourceTimezone == targetTimezone) {
+      return;
+    }
+
+    final converted = convertScheduleBetweenTimezones(
+      time: selectedTime.value,
+      date: selectedDate.value,
+      days: repeatDays,
+      fromTimezoneId: sourceTimezone,
+      toTimezoneId: targetTimezone,
+    );
+    selectedTime.value = converted.time;
+    selectedDate.value = converted.date;
+    repeatDays.value = converted.days;
+    daysRepeating.value = Utils.getRepeatDays(repeatDays);
+    _applyTimePickerDisplay(converted.time);
   }
 
-  void updateAlarmTimeForTimezone() {
-    if (isTimezoneEnabled.value && selectedTimezoneId.value.isNotEmpty) {
-      // Update the alarm time display using timezone-aware time
-      final timezoneAwareTime = getTimezoneAwareAlarmTime();
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(timezoneAwareTime), 
-        repeatDays,
-      );
-    } else {
-      // Use regular time calculation
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(selectedTime.value), 
-        repeatDays,
-      );
+  static bool resolveInitialIsFutureDate({
+    required bool ringOn,
+    required List<bool> days,
+    required DateTime selectedDate,
+    DateTime? now,
+  }) {
+    final current = now ?? DateTime.now();
+    final todayOnly = DateTime(current.year, current.month, current.day);
+    final selectedOnly = DateTime(
+      selectedDate.year,
+      selectedDate.month,
+      selectedDate.day,
+    );
+    final hasRepeatDays = days.any((day) => day);
+    if (!ringOn && hasRepeatDays) {
+      return false;
     }
+    return selectedOnly.isAfter(todayOnly) ||
+        (ringOn && selectedOnly.isAtSameMomentAs(todayOnly));
   }
+
+  void _refreshTimeToAlarm({DateTime? date}) {
+    final schedule = getTimezoneAwareSchedule(date: date);
+    timeToAlarm.value = Utils.timeUntilAlarm(
+      TimeOfDay.fromDateTime(schedule.time),
+      schedule.days,
+      schedule.date,
+      isFutureDate.value,
+    );
+  }
+
+  void updateAlarmTimeForTimezone() => _refreshTimeToAlarm();
 
   String getFormattedTimezoneTime() {
     if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
@@ -423,55 +450,73 @@ class AddOrUpdateAlarmController extends GetxController {
     );
   }
 
-  DateTime getTimezoneAwareAlarmTime() {
-    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
-      return selectedTime.value;
+  static ({DateTime time, DateTime date, List<bool> days})
+      convertScheduleBetweenTimezones({
+    required DateTime time,
+    required DateTime date,
+    required List<bool> days,
+    required String fromTimezoneId,
+    required String toTimezoneId,
+  }) {
+    final normalizedDate = DateTime(date.year, date.month, date.day);
+    if (fromTimezoneId.isEmpty ||
+        toTimezoneId.isEmpty ||
+        fromTimezoneId == toTimezoneId) {
+      return (time: time, date: normalizedDate, days: List<bool>.from(days));
     }
 
     try {
-      // selectedTime now contains the TARGET timezone time (after conversion)
-      // We need to convert it back to LOCAL time for scheduling
-      final targetTime = TimeOfDay.fromDateTime(selectedTime.value);
-      final currentDate = selectedDate.value;
-      
-      // Create target timezone DateTime
-      final targetDateTime = DateTime(
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetTime.hour,
-        targetTime.minute,
+      final fromLocation = tz.getLocation(fromTimezoneId);
+      final toLocation = tz.getLocation(toTimezoneId);
+      final fromTz = tz.TZDateTime(
+        fromLocation,
+        date.year,
+        date.month,
+        date.day,
+        time.hour,
+        time.minute,
       );
-      
-      // Convert from target timezone to local timezone for scheduling
-      final targetLocation = tz.getLocation(selectedTimezoneId.value);
-      final localLocation = tz.getLocation(deviceTimezoneId.value);
-      
-      // Create proper TZDateTime in target timezone
-      final targetTZDateTime = tz.TZDateTime(
-        targetLocation,
-        currentDate.year,
-        currentDate.month,
-        currentDate.day,
-        targetTime.hour,
-        targetTime.minute,
-      );
-      
-      // Convert to local timezone for scheduling  
-      final localTZDateTime = tz.TZDateTime.from(targetTZDateTime, localLocation);
-      
-      return DateTime(
-        localTZDateTime.year,
-        localTZDateTime.month,
-        localTZDateTime.day,
-        localTZDateTime.hour,
-        localTZDateTime.minute,
+      final toTz = tz.TZDateTime.from(fromTz, toLocation);
+      final dayShift = DateTime.utc(toTz.year, toTz.month, toTz.day)
+          .difference(DateTime.utc(date.year, date.month, date.day))
+          .inDays;
+      final shiftedDays = (dayShift == 0 || days.length != 7)
+          ? List<bool>.from(days)
+          : List<bool>.generate(7, (i) => days[(i - dayShift) % 7]);
+      return (
+        time: DateTime(toTz.year, toTz.month, toTz.day, toTz.hour, toTz.minute),
+        date: DateTime(toTz.year, toTz.month, toTz.day),
+        days: shiftedDays,
       );
     } catch (e) {
-      // Fallback to selected time if timezone conversion fails
       print('Error in timezone conversion for scheduling: $e');
-      return selectedTime.value;
+      return (time: time, date: normalizedDate, days: List<bool>.from(days));
     }
+  }
+
+  ({DateTime time, DateTime date, List<bool> days}) getTimezoneAwareSchedule({
+    DateTime? date,
+  }) {
+    final baseDate = date ?? selectedDate.value;
+    if (!isTimezoneEnabled.value || selectedTimezoneId.value.isEmpty) {
+      return (
+        time: selectedTime.value,
+        date: baseDate,
+        days: repeatDays.toList(),
+      );
+    }
+
+    return convertScheduleBetweenTimezones(
+      time: selectedTime.value,
+      date: baseDate,
+      days: repeatDays,
+      fromTimezoneId: selectedTimezoneId.value,
+      toTimezoneId: deviceTimezoneId.value,
+    );
+  }
+
+  DateTime getTimezoneAwareAlarmTime() {
+    return getTimezoneAwareSchedule().time;
   }
 
   int getTimezoneAwareIntervalToAlarm() {
@@ -1094,9 +1139,15 @@ class AddOrUpdateAlarmController extends GetxController {
     });
 
     if (Get.arguments != null || homeController.isProfile.value) {
-      selectedDate.value = Utils.stringToDate(alarmRecord.value.alarmDate);
-      isFutureDate.value =
-          selectedDate.value.difference(DateTime.now()).inHours > 0;
+      final parsedAlarmDate = Utils.tryParseAlarmDate(
+        alarmRecord.value.alarmDate,
+      );
+      selectedDate.value = parsedAlarmDate ?? DateTime.now();
+      isFutureDate.value = resolveInitialIsFutureDate(
+        ringOn: alarmRecord.value.ringOn,
+        days: alarmRecord.value.days,
+        selectedDate: selectedDate.value,
+      );
       isGuardian.value = alarmRecord.value.isGuardian;
       guardian.value = alarmRecord.value.guardian;
       guardianTimer.value = alarmRecord.value.guardianTimer;
@@ -1128,8 +1179,13 @@ class AddOrUpdateAlarmController extends GetxController {
 
       sharedUserIds.value = alarmRecord.value.sharedUserIds!;
       // Reinitializing all values here
+      final initialAlarmTime = alarmRecord.value.isTimezoneEnabled &&
+              alarmRecord.value.timezoneId.isNotEmpty &&
+              (alarmRecord.value.mainAlarmTime?.isNotEmpty ?? false)
+          ? alarmRecord.value.mainAlarmTime!
+          : alarmRecord.value.alarmTime;
       selectedTime.value = Utils.timeOfDayToDateTime(
-        Utils.stringToTimeOfDay(alarmRecord.value.alarmTime),
+        Utils.stringToTimeOfDay(initialAlarmTime),
       );
       hours.value = selectedTime.value.hour;
       minutes.value = selectedTime.value.minute;
@@ -1147,16 +1203,11 @@ class AddOrUpdateAlarmController extends GetxController {
           meridiemIndex.value = 0;
         }
       }
-      // Shows the "Rings in" time
-      timeToAlarm.value = Utils.timeUntilAlarm(
-        TimeOfDay.fromDateTime(selectedTime.value),
-        repeatDays,
-        selectedDate.value,
-      );
-
       repeatDays.value = alarmRecord.value.days;
       // Shows the selected days in UI
       daysRepeating.value = Utils.getRepeatDays(repeatDays);
+      // Shows the "Rings in" time
+      _refreshTimeToAlarm();
 
       // Setting the old values for all the auto dismissal
       isActivityenabled.value = alarmRecord.value.isActivityEnabled;
@@ -1284,11 +1335,8 @@ class AddOrUpdateAlarmController extends GetxController {
       }
     }
 
-    timeToAlarm.value = Utils.timeUntilAlarm(
-      TimeOfDay.fromDateTime(selectedTime.value),
-      repeatDays,
-      selectedDate.value
-    );
+    await initializeTimezone();
+    _refreshTimeToAlarm();
 
     // store initial values of the variables
     initialValues.addAll({
@@ -1332,30 +1380,30 @@ class AddOrUpdateAlarmController extends GetxController {
 
     isTimePicker.value = true;
     initTimeTextField();
-    
-    // Initialize timezone functionality
-    initializeTimezone();
   }
 
   void addListeners() {
     // Updating UI to show time to alarm
     selectedTime.listen((time) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
-      timeToAlarm.value =
-          Utils.timeUntilAlarm(TimeOfDay.fromDateTime(time), repeatDays, selectedDate.value);
+      _refreshTimeToAlarm();
       _compareAndSetChange('selectedTime', time);
     });
-    
+
     selectedDate.listen((date) {
       debugPrint('CHANGED CHANGED CHANGED CHANGED');
-      timeToAlarm.value =
-          Utils.timeUntilAlarm(TimeOfDay.fromDateTime(selectedTime.value), repeatDays, date);
+      _refreshTimeToAlarm(date: date);
       _compareAndSetChange('selectedTime', date);
+    });
+
+    isFutureDate.listen((_) {
+      _refreshTimeToAlarm();
     });
 
     //Updating UI to show repeated days
     repeatDays.listen((days) {
       daysRepeating.value = Utils.getRepeatDays(days);
+      _refreshTimeToAlarm();
       _compareAndSetChange('daysRepeating', daysRepeating.value);
     });
 
@@ -1492,6 +1540,7 @@ class AddOrUpdateAlarmController extends GetxController {
     }
 
     
+    final schedule = getTimezoneAwareSchedule();
     debugPrint('🔔 Creating alarm with maxSnoozeCount: ${maxSnoozeCount.value}');
     return AlarmModel(
       snoozeDuration: snoozeDuration.value,
@@ -1512,13 +1561,13 @@ class AddOrUpdateAlarmController extends GetxController {
       ownerId: ownerId,
       ownerName: ownerName,
       activityInterval: activityInterval.value * 60000,
-      days: repeatDays.toList(),
+      days: schedule.days,
       alarmTime:
-          Utils.timeOfDayToString(TimeOfDay.fromDateTime(getTimezoneAwareAlarmTime())),
-      intervalToAlarm: getTimezoneAwareIntervalToAlarm(),
+          Utils.timeOfDayToString(TimeOfDay.fromDateTime(schedule.time)),
+      intervalToAlarm: Utils.getMillisecondsToAlarm(DateTime.now(), schedule.time),
       isActivityEnabled: isActivityenabled.value,
       minutesSinceMidnight:
-          Utils.timeOfDayToInt(TimeOfDay.fromDateTime(getTimezoneAwareAlarmTime())),
+          Utils.timeOfDayToInt(TimeOfDay.fromDateTime(schedule.time)),
       isLocationEnabled: isLocationEnabled.value,
       locationConditionType: locationConditionType.value.index,
       weatherTypes: Utils.getIntFromWeatherTypes(selectedWeather.toList()),
@@ -1542,7 +1591,7 @@ class AddOrUpdateAlarmController extends GetxController {
       note: note.value,
       showMotivationalQuote: showMotivationalQuote.value,
       activityMonitor: isActivityMonitorenabled.value,
-      alarmDate: selectedDate.value.toString().substring(0, 11),
+      alarmDate: schedule.date.toString().substring(0, 11),
       profile: homeController.selectedProfile.value,
       isGuardian: isGuardian.value,
       guardianTimer: guardianTimer.value,
@@ -1732,42 +1781,58 @@ class AddOrUpdateAlarmController extends GetxController {
     }
   }
 
-  datePicker(BuildContext context) async {
-    selectedDate.value = (await showDatePicker(
-          builder: (BuildContext context, Widget? child) {
-            return Theme(
-              data: themeController.currentTheme.value == ThemeMode.light
-                  ? ThemeData.light().copyWith(
-                colorScheme: const ColorScheme.light(
-                  primary: kprimaryColor,
+  Future<bool> datePicker(BuildContext context) async {
+    final pickedDate = await showDatePicker(
+      builder: (BuildContext context, Widget? child) {
+        return Theme(
+          data: themeController.currentTheme.value == ThemeMode.light
+              ? ThemeData.light().copyWith(
+                  colorScheme: const ColorScheme.light(
+                    primary: kprimaryColor,
+                  ),
+                )
+              : ThemeData.dark().copyWith(
+                  colorScheme: const ColorScheme.dark(
+                    primary: kprimaryColor,
+                  ),
                 ),
-              )
-                  : ThemeData.dark().copyWith(
-                colorScheme: const ColorScheme.dark(
-                  primary: kprimaryColor,
-                ),
-              ),
-              child: child!,
-            );
-          },
-          context: context,
-          currentDate: selectedDate.value,
-          firstDate: DateTime.now(),
-          lastDate: DateTime.now().add(const Duration(days: 355)),
-        )) ??
-        DateTime.now();
-    isFutureDate.value =
-        selectedDate.value.difference(DateTime.now()).inHours > 0;
+          child: child!,
+        );
+      },
+      context: context,
+      currentDate: selectedDate.value,
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 355)),
+    );
+    if (pickedDate == null) return false;
+    final now = DateTime.now();
+    final todayOnly = DateTime(now.year, now.month, now.day);
+    final previousOnly = DateTime(
+      selectedDate.value.year,
+      selectedDate.value.month,
+      selectedDate.value.day,
+    );
+    final pickedOnly = DateTime(
+      pickedDate.year,
+      pickedDate.month,
+      pickedDate.day,
+    );
+    isFutureDate.value = pickedOnly.isAfter(todayOnly) ||
+        (pickedOnly.isAtSameMomentAs(todayOnly) &&
+            previousOnly.isAtSameMomentAs(todayOnly) &&
+            isFutureDate.value);
+    selectedDate.value = pickedDate;
+    _refreshTimeToAlarm(date: pickedDate);
+    return true;
   }
 
   void showToast({
     required AlarmModel alarmRecord,
   }) {
     try {
-      String timeToAlarm = Utils.timeUntilAlarm(
-        Utils.stringToTimeOfDay(alarmRecord.alarmTime),
-        alarmRecord.days,
-        Utils.stringToDate(alarmRecord.alarmDate),
+      String timeToAlarm = Utils.timeUntilNextOccurrence(
+        alarmRecord,
+        treatCurrentMinuteAsPassed: true,
       );
 
       Fluttertoast.showToast(
