@@ -628,4 +628,134 @@ class GetLatestAlarmTest {
         assertNull(repeatOnlyAdvance.migratedAlarmDate)
         assertNull(repeatOnlyAdvance.migratedRingOn)
     }
+
+    @Test
+    fun legacyUnknownMaskFallsBackAcrossRebootsWhileKnownOneTimeExpires() {
+        val monday0801 = cal(2026, 12, 7, 8, 1)
+        val expiredToday0800 = cal(2026, 12, 7, 8, 0).timeInMillis
+
+        assertFalse(hasValidRepeatMask(""))
+        assertTrue(hasValidRepeatMask("0000000"))
+
+        assertEquals(
+            hoursMs(24) - minsMs(1),
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = expiredToday0800,
+                nowCalendar = monday0801,
+                allowNextDayFallback = true,
+                repeatDays = ""
+            )
+        )
+        assertEquals(
+            -1L,
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = expiredToday0800,
+                nowCalendar = monday0801,
+                allowNextDayFallback = false,
+                repeatDays = ""
+            )
+        )
+        assertEquals(
+            -1L,
+            computeSharedAlarmIntervalMillis(
+                sharedAlarmTime = "08:00",
+                triggerAtMillis = expiredToday0800,
+                nowCalendar = monday0801,
+                allowNextDayFallback = true,
+                repeatDays = "0000000"
+            )
+        )
+    }
+
+    @Test
+    fun sharedEditRevisionRejectsOlderDuplicateAndUnrevisionedDowngrades() {
+        assertTrue(shouldApplySharedEditRevision(null, 0L))
+        assertTrue(shouldApplySharedEditRevision(100L, 0L))
+        assertTrue(shouldApplySharedEditRevision(200L, 100L))
+        assertFalse(shouldApplySharedEditRevision(100L, 200L))
+        assertFalse(shouldApplySharedEditRevision(200L, 200L))
+        assertFalse(shouldApplySharedEditRevision(null, 200L))
+    }
+
+    @Test
+    fun editedSharedRetryAdvancesRepeatingAlarmAndRejectsExpiredOneTime() {
+        val beforeExpiry = cal(2026, 12, 7, 7, 59, 59).apply {
+            set(Calendar.MILLISECOND, 999)
+        }
+        val afterExpiry = cal(2026, 12, 7, 8, 0, 0).apply {
+            set(Calendar.MILLISECOND, 1)
+        }
+        val today0800 = cal(2026, 12, 7, 8, 0).timeInMillis
+        val tomorrow0800 = cal(2026, 12, 8, 8, 0).timeInMillis
+
+        var repeatClock = 0
+        var repeatCalls = 0
+        val dailyResult = scheduleEditedSharedWithExpiryRetry(
+            nowProvider = { if (repeatClock++ == 0) beforeExpiry else afterExpiry },
+            resolve = { now ->
+                resolveEditedSharedSchedule(
+                    newAlarmTime = "08:00",
+                    pushData = mapOf("baseDays" to "1111111", "ringOn" to "false", "alarmDate" to ""),
+                    cachedBaseDays = null,
+                    cachedDays = "1111111",
+                    cachedAlarmDate = "",
+                    cachedRingOn = false,
+                    cachedOffsetMinutes = 0,
+                    cachedTriggerAtMillis = today0800,
+                    now = now
+                )
+            },
+            schedule = { _, triggerAtMillis ->
+                repeatCalls++
+                if (triggerAtMillis == today0800) throw ExpiredAlarmOccurrenceException()
+                triggerAtMillis
+            }
+        )
+        assertNotNull(dailyResult)
+        assertEquals(2, repeatCalls)
+        assertEquals(tomorrow0800, dailyResult!!.second)
+
+        var oneTimeClock = 0
+        var oneTimeCalls = 0
+        val oneTimeResult = scheduleEditedSharedWithExpiryRetry(
+            nowProvider = { if (oneTimeClock++ == 0) beforeExpiry else afterExpiry },
+            resolve = { now ->
+                resolveEditedSharedSchedule(
+                    newAlarmTime = "08:00",
+                    pushData = mapOf("baseDays" to "0000000", "ringOn" to "true", "alarmDate" to "2026-12-07"),
+                    cachedBaseDays = null,
+                    cachedDays = "0000000",
+                    cachedAlarmDate = "2026-12-07",
+                    cachedRingOn = true,
+                    cachedOffsetMinutes = 0,
+                    cachedTriggerAtMillis = today0800,
+                    now = now
+                )
+            },
+            schedule = { _, triggerAtMillis ->
+                oneTimeCalls++
+                if (triggerAtMillis <= afterExpiry.timeInMillis) throw ExpiredAlarmOccurrenceException()
+                triggerAtMillis
+            }
+        )
+        assertNull(oneTimeResult)
+        assertEquals(1, oneTimeCalls)
+
+        var legacyBootClock = 0
+        var legacyBootCalls = 0
+        val legacyBootResult = scheduleSharedAlarmWithExpiryRetry(
+            sharedAlarmTime = "08:00",
+            triggerAtMillis = 0L,
+            repeatDays = "",
+            nowProvider = { if (legacyBootClock++ == 0) beforeExpiry else afterExpiry }
+        ) { _, triggerAtMillis ->
+            legacyBootCalls++
+            if (triggerAtMillis == today0800) throw ExpiredAlarmOccurrenceException()
+            triggerAtMillis
+        }
+        assertEquals(2, legacyBootCalls)
+        assertEquals(tomorrow0800, legacyBootResult)
+    }
 }

@@ -92,6 +92,7 @@ class BootReceiver : BroadcastReceiver() {
     
     private fun rescheduleSharedAlarmAfterBoot(context: Context, sharedPreferences: android.content.SharedPreferences) {
         try {
+            var persistError: String? = null
             val restored: Pair<String, String>? = synchronized(AlarmUtils.sharedSlotLock) {
                 val snapshot = AlarmUtils.readSharedSlotSnapshot(sharedPreferences)
 
@@ -112,6 +113,7 @@ class BootReceiver : BroadcastReceiver() {
                 Log.d("BootReceiver", "🔍 Found shared alarm to reschedule: ID=$sharedAlarmId, time=$sharedAlarmTime, triggerAtMillis=$triggerAtMillis")
 
                 val repeatDays = sharedPreferences.getString("flutter.shared_alarm_days", null).orEmpty()
+                val hasKnownMask = hasValidRepeatMask(repeatDays)
                 val isActivityEnabled = sharedPreferences.getInt("flutter.shared_alarm_activity", 0)
                 val isLocationEnabled = sharedPreferences.getInt("flutter.shared_alarm_location", 0)
                 val location = sharedPreferences.getString("flutter.shared_alarm_location_data", "0.0,0.0") ?: "0.0,0.0"
@@ -149,14 +151,32 @@ class BootReceiver : BroadcastReceiver() {
                 }
                 if (restoredTrigger == null) {
                     Log.d("BootReceiver", "⏰ Shared alarm time is in the past, clearing cache")
-                    AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)
+                    if (!AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)) {
+                        persistError = "Failed to clear expired shared alarm slot (ID: $sharedAlarmId)"
+                    }
                     return@synchronized null
                 }
-                sharedPreferences.edit()
-                    .putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger)
-                    .putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, snapshot.version + 1L)
-                    .commit()
+                if (hasKnownMask) {
+                    val saved = sharedPreferences.edit()
+                        .putLong("flutter.shared_alarm_trigger_at_ms", restoredTrigger)
+                        .putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, snapshot.version + 1L)
+                        .commit()
+                    if (!saved) {
+                        persistError = "Failed to persist restored shared alarm (ID: $sharedAlarmId)"
+                        return@synchronized null
+                    }
+                }
                 sharedAlarmId to sharedAlarmTime
+            }
+            persistError?.let { error ->
+                Log.e("BootReceiver", "❌ $error")
+                LogDatabaseHelper(context).insertLog(
+                    error,
+                    status = LogDatabaseHelper.Status.ERROR,
+                    type = LogDatabaseHelper.LogType.DEV,
+                    hasRung = 0
+                )
+                return
             }
             val (sharedAlarmId, sharedAlarmTime) = restored ?: return
 

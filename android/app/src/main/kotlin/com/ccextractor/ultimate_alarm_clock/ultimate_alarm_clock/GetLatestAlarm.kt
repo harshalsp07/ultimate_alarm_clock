@@ -160,6 +160,13 @@ internal fun computeLocalAlarmIntervalMillis(
 private val SEVEN_DAY_MASK = Regex("""[01]{7}""")
 private val TIME_HH_MM = Regex("""(?:[01]?\d|2[0-3]):[0-5]\d""")
 
+internal fun hasValidRepeatMask(days: String): Boolean = SEVEN_DAY_MASK.matches(days)
+
+internal fun shouldApplySharedEditRevision(
+    pushRevision: Long?,
+    cachedRevision: Long
+): Boolean = cachedRevision <= 0L || (pushRevision != null && pushRevision > cachedRevision)
+
 internal data class ResolvedSharedSchedule(
     val days: String,
     val intervalMillis: Long,
@@ -175,7 +182,7 @@ internal fun editedSharedSchedule(
     time: String, baseDays: String, baseDate: String, ringOn: Boolean,
     offsetMinutes: Int, now: Calendar
 ): Pair<String, Long>? {
-    if (!SEVEN_DAY_MASK.matches(baseDays) || !TIME_HH_MM.matches(time)) return null
+    if (!hasValidRepeatMask(baseDays) || !TIME_HH_MM.matches(time)) return null
     val minutes = time.substringBefore(':').toInt() * 60 + time.substringAfter(':').toInt()
     val shift = -Math.floorDiv(minutes - offsetMinutes, 1440)
     val index = Math.floorMod(-shift, 7)
@@ -214,7 +221,7 @@ private fun recoverLegacyRingOnDate(
         timeZone = now.timeZone
     }
     val savedDate = dateFormat.format(Date(triggerAtMillis))
-    if (!SEVEN_DAY_MASK.matches(days) || !days.contains('1')) {
+    if (!hasValidRepeatMask(days) || !days.contains('1')) {
         return savedDate
     }
     val savedTime = SimpleDateFormat("HH:mm", Locale.ROOT).apply {
@@ -227,26 +234,11 @@ private fun recoverLegacyRingOnDate(
     return if (savedDate != expectedRepeatDate) savedDate else null
 }
 
-// Legacy caches have only the last occurrence and the member's repeat days.
 internal fun computeEditedSharedIntervalMillis(
     time: String, triggerAtMillis: Long, days: String, now: Calendar
-): Long {
-    val hasValidRepeats = SEVEN_DAY_MASK.matches(days) && days.contains('1')
-    val recoveredDate = recoverLegacyRingOnDate(triggerAtMillis, days, now)
-    if (recoveredDate != null) {
-        return computeLocalAlarmIntervalMillis(
-            time,
-            if (hasValidRepeats) days else "0000000",
-            recoveredDate,
-            1,
-            now
-        ) ?: -1L
-    }
-    if (hasValidRepeats) {
-        return computeLocalAlarmIntervalMillis(time, days, "", 0, now) ?: -1L
-    }
-    return computeSharedAlarmIntervalMillis(time, 0L, now, true)
-}
+): Long = resolveEditedSharedSchedule(
+    time, emptyMap(), null, days, "", false, 0, triggerAtMillis, now
+)?.intervalMillis ?: -1L
 
 internal fun resolveEditedSharedSchedule(
     newAlarmTime: String,
@@ -259,7 +251,7 @@ internal fun resolveEditedSharedSchedule(
     cachedTriggerAtMillis: Long,
     now: Calendar
 ): ResolvedSharedSchedule? {
-    val pushBaseDays = pushData["baseDays"]?.trim()?.takeIf { SEVEN_DAY_MASK.matches(it) }
+    val pushBaseDays = pushData["baseDays"]?.trim()?.takeIf(::hasValidRepeatMask)
     val pushAlarmDate =
         if (pushData.containsKey("alarmDate")) pushData["alarmDate"].orEmpty().trim() else null
     val pushRingOn = when (pushData["ringOn"]?.trim()?.lowercase(Locale.ROOT)) {
@@ -270,7 +262,7 @@ internal fun resolveEditedSharedSchedule(
     val pushOffsetMinutes = pushData["personalOffsetMinutes"]?.trim()?.toIntOrNull()
 
     val effectiveBaseDays =
-        pushBaseDays ?: cachedBaseDays?.trim()?.takeIf { SEVEN_DAY_MASK.matches(it) }
+        pushBaseDays ?: cachedBaseDays?.trim()?.takeIf(::hasValidRepeatMask)
     val effectiveAlarmDate = pushAlarmDate ?: cachedAlarmDate
     val effectiveRingOn = pushRingOn ?: cachedRingOn
 
@@ -293,7 +285,7 @@ internal fun resolveEditedSharedSchedule(
         )
     }
 
-    val hasValidRepeats = SEVEN_DAY_MASK.matches(cachedDays) && cachedDays.contains('1')
+    val hasValidRepeats = hasValidRepeatMask(cachedDays) && cachedDays.contains('1')
     if (effectiveRingOn && effectiveAlarmDate.isNotBlank()) {
         val effectiveDays = if (hasValidRepeats) cachedDays else "0000000"
         val interval = computeLocalAlarmIntervalMillis(
@@ -308,9 +300,13 @@ internal fun resolveEditedSharedSchedule(
     }
 
     val recoveredDate = recoverLegacyRingOnDate(cachedTriggerAtMillis, cachedDays, now)
-    val interval = computeEditedSharedIntervalMillis(
-        newAlarmTime, cachedTriggerAtMillis, cachedDays, now
-    )
+    val interval = when {
+        recoveredDate != null -> computeLocalAlarmIntervalMillis(
+            newAlarmTime, if (hasValidRepeats) cachedDays else "0000000", recoveredDate, 1, now
+        )
+        hasValidRepeats -> computeLocalAlarmIntervalMillis(newAlarmTime, cachedDays, "", 0, now)
+        else -> computeSharedAlarmIntervalMillis(newAlarmTime, 0L, now, true)
+    } ?: return null
     if (interval <= 0L) return null
     return ResolvedSharedSchedule(
         days = cachedDays,
@@ -330,10 +326,13 @@ internal fun computeSharedAlarmIntervalMillis(
     if (triggerAtMillis > 0L) {
         val diff = triggerAtMillis - nowCalendar.timeInMillis
         if (diff > 0L) return diff
-        if (!repeatDays.contains('1')) return -1L
-        return computeLocalAlarmIntervalMillis(
-            sharedAlarmTime, repeatDays, "", 0, nowCalendar
-        ) ?: -1L
+        if (hasValidRepeatMask(repeatDays)) {
+            if (!repeatDays.contains('1')) return -1L
+            return computeLocalAlarmIntervalMillis(
+                sharedAlarmTime, repeatDays, "", 0, nowCalendar
+            ) ?: -1L
+        }
+        if (!allowNextDayFallback) return -1L
     }
     val todayDiff = getTimeDifferenceForDaysAhead(sharedAlarmTime, 0, nowCalendar)
     if (todayDiff > 0L || !allowNextDayFallback) {
@@ -342,33 +341,50 @@ internal fun computeSharedAlarmIntervalMillis(
     return getTimeDifferenceForDaysAhead(sharedAlarmTime, 1, nowCalendar)
 }
 
+internal fun scheduleEditedSharedWithExpiryRetry(
+    nowProvider: () -> Calendar = { Calendar.getInstance() },
+    retryWhenUnknownMask: Boolean = false,
+    resolve: (now: Calendar) -> ResolvedSharedSchedule?,
+    schedule: (schedule: ResolvedSharedSchedule, triggerAtMillis: Long) -> Long
+): Pair<ResolvedSharedSchedule, Long>? {
+    repeat(2) { attempt ->
+        val now = nowProvider()
+        val candidate = resolve(now) ?: return null
+        if (candidate.intervalMillis <= 0L) return null
+        val repeats = if (hasValidRepeatMask(candidate.days)) {
+            candidate.days.contains('1')
+        } else {
+            retryWhenUnknownMask
+        }
+        try {
+            return candidate to schedule(candidate, now.timeInMillis + candidate.intervalMillis)
+        } catch (e: ExpiredAlarmOccurrenceException) {
+            if (!repeats) return null
+            if (attempt == 1) throw e
+        }
+    }
+    return null
+}
+
 internal fun scheduleSharedAlarmWithExpiryRetry(
     sharedAlarmTime: String,
     triggerAtMillis: Long,
     repeatDays: String,
     nowProvider: () -> Calendar = { Calendar.getInstance() },
     schedule: (intervalMillis: Long, scheduledTriggerAtMillis: Long) -> Long
-): Long? {
-    repeat(2) { attempt ->
-        val now = nowProvider()
-        val intervalToAlarm = computeSharedAlarmIntervalMillis(
-            sharedAlarmTime = sharedAlarmTime,
-            triggerAtMillis = triggerAtMillis,
-            nowCalendar = now,
-            allowNextDayFallback = true,
-            repeatDays = repeatDays
+): Long? = scheduleEditedSharedWithExpiryRetry(
+    nowProvider = nowProvider,
+    retryWhenUnknownMask = true,
+    resolve = { now ->
+        val interval = computeSharedAlarmIntervalMillis(
+            sharedAlarmTime, triggerAtMillis, now, true, repeatDays
         )
-        if (intervalToAlarm <= 0L) {
-            return null
-        }
-        try {
-            return schedule(intervalToAlarm, now.timeInMillis + intervalToAlarm)
-        } catch (e: ExpiredAlarmOccurrenceException) {
-            if (attempt == 1) throw e
-        }
+        if (interval <= 0L) null else ResolvedSharedSchedule(repeatDays, interval)
+    },
+    schedule = { candidate, scheduledTriggerAtMillis ->
+        schedule(candidate.intervalMillis, scheduledTriggerAtMillis)
     }
-    return null
-}
+)?.second
 
 fun getTimeDifferenceInMillis(timeString: String): Long {
     return getTimeDifferenceForDaysAhead(timeString, 0)

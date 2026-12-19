@@ -229,12 +229,18 @@ class MainActivity : FlutterActivity() {
                 val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                 val editor = sharedPreferences.edit()
 
+                var persisted = true
                 if (isSharedAlarm) {
-                    synchronized(AlarmUtils.sharedSlotLock) {
+                    persisted = synchronized(AlarmUtils.sharedSlotLock) {
                         val nextVersion =
                             sharedPreferences.getLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, 0L) + 1L
+                        val previousId =
+                            sharedPreferences.getString("flutter.shared_alarm_id", "").orEmpty()
                         editor.putBoolean("flutter.has_active_shared_alarm", true)
                         editor.putLong(AlarmUtils.KEY_SHARED_ALARM_VERSION, nextVersion)
+                        if (previousId != alarmID) {
+                            editor.remove(AlarmUtils.KEY_SHARED_ALARM_SOURCE_REVISION)
+                        }
                         editor.putString("flutter.shared_alarm_days", call.argument<String>("repeatDays"))
                         editor.putString("flutter.shared_alarm_base_days", call.argument<String>("baseDays"))
                         editor.putString("flutter.shared_alarm_date", call.argument<String>("alarmDate"))
@@ -308,6 +314,12 @@ class MainActivity : FlutterActivity() {
                     cancelActivityMonitor(isSharedAlarm)
                 }
 
+                if (!persisted) {
+                    Log.e("MainActivity", "Failed to persist shared alarm slot for $alarmID")
+                    result.error("PERSIST_FAILED", "Failed to persist shared alarm state", null)
+                    return@setMethodCallHandler
+                }
+
                 // Update tracking variables to prevent unnecessary cancellations
                 lastScheduledAlarmTime = triggerAtMillis
                 lastScheduledAlarmType = if (isSharedAlarm) "shared" else "local"
@@ -337,14 +349,20 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             } else if (call.method == "cancelAllAlarms") {
                 println("FLUTTER CALLED CANCEL ALARMS")
-                cancelAllAlarms()
-                result.success("All alarms canceled")
+                if (!cancelAllAlarms()) {
+                    result.error("PERSIST_FAILED", "Failed to clear shared alarm state", null)
+                } else {
+                    result.success("All alarms canceled")
+                }
             } else if (call.method == "cancelSpecificAlarm") {
                 // Cancel specific alarm type (shared or local)
                 val isSharedAlarm = call.argument<Boolean>("isSharedAlarm") ?: false
                 println("FLUTTER CALLED CANCEL SPECIFIC ALARM: ${if (isSharedAlarm) "SHARED" else "LOCAL"}")
-                cancelSpecificAlarm(isSharedAlarm)
-                result.success("Specific alarm canceled")
+                if (!cancelSpecificAlarm(isSharedAlarm)) {
+                    result.error("PERSIST_FAILED", "Failed to clear shared alarm state", null)
+                } else {
+                    result.success("Specific alarm canceled")
+                }
             } else if (call.method == "bringAppToForeground") {
                 bringAppToForeground(this)
                 result.success(null)
@@ -370,7 +388,11 @@ class MainActivity : FlutterActivity() {
                 result.success("Alarm canceled by ID")
             } else if (call.method == "clearSharedAlarmCache") {
                 val sharedPreferences = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                AlarmUtils.clearSharedAlarmSlot(sharedPreferences)
+                if (!AlarmUtils.clearSharedAlarmSlot(sharedPreferences)) {
+                    Log.e("MainActivity", "Failed to clear shared alarm cache")
+                    result.error("PERSIST_FAILED", "Failed to clear shared alarm state", null)
+                    return@setMethodCallHandler
+                }
 
                 Log.d("MainActivity", "Cleared shared alarm cache")
                 result.success(null)
@@ -435,10 +457,10 @@ class MainActivity : FlutterActivity() {
         moveTaskToBack(true)
     }
 
-    private fun cancelAllAlarms() {
+    private fun cancelAllAlarms(): Boolean {
         cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
         cancelActivityMonitor(false)
-        synchronized(AlarmUtils.sharedSlotLock) {
+        val cleared = synchronized(AlarmUtils.sharedSlotLock) {
             cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
             cancelActivityMonitor(true)
             clearSharedAlarmDataLocked()
@@ -447,19 +469,20 @@ class MainActivity : FlutterActivity() {
         lastScheduledAlarmTime = 0
         lastScheduledAlarmType = ""
 
-        Log.d("MainActivity", "All alarms canceled")
+        Log.d("MainActivity", "All alarms canceled (cleared=$cleared)")
+        return cleared
     }
 
-    private fun cancelSpecificAlarm(isShared: Boolean) {
+    private fun cancelSpecificAlarm(isShared: Boolean): Boolean {
         Log.d("MainActivity", "===== CANCELING SPECIFIC ALARM: ${if (isShared) "SHARED" else "LOCAL"} =====")
 
         if (isShared) {
-            synchronized(AlarmUtils.sharedSlotLock) {
+            val cleared = synchronized(AlarmUtils.sharedSlotLock) {
                 cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
                 cancelActivityMonitor(true)
                 clearSharedAlarmDataLocked()
             }
-            Log.d("MainActivity", "Shared alarm canceled - Local alarms should be preserved")
+            Log.d("MainActivity", "Shared alarm canceled (cleared=$cleared) - Local alarms should be preserved")
             
             
             try {
@@ -477,6 +500,7 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 Log.e("MainActivity", "Error checking for local alarms: ${e.message}")
             }
+            return cleared
         } else {
             // Cancel only the local alarm that just rang
             cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
@@ -501,14 +525,20 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 Log.e("MainActivity", "Error checking for shared alarms: ${e.message}")
             }
+            return true
         }
     }
     
-    private fun clearSharedAlarmDataLocked() {
+    private fun clearSharedAlarmDataLocked(): Boolean {
         val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)
+        val cleared = AlarmUtils.clearSharedAlarmSlotLocked(sharedPreferences)
 
-        Log.d("MainActivity", "Cleared shared alarm data")
+        if (cleared) {
+            Log.d("MainActivity", "Cleared shared alarm data")
+        } else {
+            Log.e("MainActivity", "Failed to persist cleared shared alarm data")
+        }
+        return cleared
     }
     
     private fun cancelActivityMonitor(shared: Boolean) {

@@ -1140,6 +1140,51 @@ void main() {
           ).alarmID,
           expectedId,
         );
+
+        // On DST fall-back (America/New_York 2026-11-01), native Calendar picks
+        // the later standard-time 01:30 (06:30Z) while Dart constructs 05:30Z.
+        final fallBackFirst = DateTime(2026, 11, 1, 1, 30);
+        final fallBackSecond = fallBackFirst.add(const Duration(hours: 1));
+        if (fallBackSecond.hour == 1 && fallBackSecond.minute == 30) {
+          final fallBackAlarm = _buildAlarm(
+            id: 'fallback-0130',
+            hour: 1,
+            minute: 30,
+            days: List<bool>.filled(7, true),
+          );
+          final wrongDayAlarm = _buildAlarm(
+            id: 'wed-0130',
+            hour: 1,
+            minute: 30,
+            days: [false, false, true, false, false, false, false],
+          );
+          final afterSecondOccurrence =
+              fallBackSecond.add(const Duration(seconds: 1));
+          expect(
+            Utils.selectLatestAlarm(
+              [fallBackAlarm],
+              springFallback,
+              wantNextAlarm: false,
+              triggeredAlarmId: 'fallback-0130',
+              now: afterSecondOccurrence,
+            ).alarmID,
+            'fallback-0130',
+          );
+          final wrongDayResult = Utils.selectLatestAlarm(
+            [wrongDayAlarm],
+            _buildAlarm(
+              id: 'wrong-day-sentinel',
+              hour: 0,
+              minute: 0,
+              days: List<bool>.filled(7, false),
+            ),
+            wantNextAlarm: false,
+            triggeredAlarmId: 'wed-0130',
+            now: afterSecondOccurrence,
+          );
+          expect(wrongDayResult.minutesSinceMidnight, -1);
+          expect(wrongDayResult.isEnabled, isFalse);
+        }
       },
     );
 

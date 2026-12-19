@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.annotation.SuppressLint
 import com.ccextractor.ultimate_alarm_clock.AlarmReceiver
@@ -40,6 +41,7 @@ internal fun canCommitSharedSlotEdit(
 object AlarmUtils {
     const val EXTRA_RING_TOKEN = "com.ccextractor.ultimate_alarm_clock.RING_TOKEN"
     const val KEY_SHARED_ALARM_VERSION = "flutter.shared_alarm_version"
+    const val KEY_SHARED_ALARM_SOURCE_REVISION = "flutter.shared_alarm_source_revision"
     internal val sharedSlotLock = Any()
 
     private const val RING_HANDOFF_TTL_MS = 120_000L
@@ -50,7 +52,7 @@ object AlarmUtils {
     internal fun issueRingHandoffToken(
         alarmID: String,
         isSharedAlarm: Boolean,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = SystemClock.elapsedRealtime()
     ): String {
         val bytes = ByteArray(32)
         tokenRandom.nextBytes(bytes)
@@ -66,7 +68,7 @@ object AlarmUtils {
 
     internal fun consumeRingHandoff(
         token: String?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = SystemClock.elapsedRealtime()
     ): RingHandoff? {
         if (token.isNullOrEmpty()) return null
         synchronized(ringHandoffLock) {
@@ -103,11 +105,12 @@ object AlarmUtils {
             version = sharedPreferences.getLong(KEY_SHARED_ALARM_VERSION, 0L)
         )
 
-    internal fun clearSharedAlarmSlotLocked(sharedPreferences: SharedPreferences): Long {
+    internal fun clearSharedAlarmSlotLocked(sharedPreferences: SharedPreferences): Boolean {
         val nextVersion = sharedPreferences.getLong(KEY_SHARED_ALARM_VERSION, 0L) + 1L
         val editor = sharedPreferences.edit()
         editor.putBoolean("flutter.has_active_shared_alarm", false)
         editor.putLong(KEY_SHARED_ALARM_VERSION, nextVersion)
+        editor.remove(KEY_SHARED_ALARM_SOURCE_REVISION)
         editor.remove("flutter.shared_alarm_time")
         editor.remove("flutter.shared_alarm_id")
         editor.remove("flutter.shared_alarm_trigger_at_ms")
@@ -123,11 +126,10 @@ object AlarmUtils {
         editor.remove("flutter.shared_alarm_weather")
         editor.remove("flutter.shared_alarm_weather_types")
         editor.remove("flutter.shared_alarm_weather_condition")
-        editor.commit()
-        return nextVersion
+        return editor.commit()
     }
 
-    internal fun clearSharedAlarmSlot(sharedPreferences: SharedPreferences): Long =
+    internal fun clearSharedAlarmSlot(sharedPreferences: SharedPreferences): Boolean =
         synchronized(sharedSlotLock) { clearSharedAlarmSlotLocked(sharedPreferences) }
 
     @SuppressLint("ScheduleExactAlarm")

@@ -45,6 +45,11 @@ export const rescheduleAlarm = onCall(async (request, context) => {
       "";
     const ringOn =
       (alarmData.ringOn === true || alarmData.ringOn === 1).toString();
+    const updateTime = alarmDocSnap.updateTime;
+    const sourceRevision = updateTime ?
+      `${updateTime.seconds}` +
+        updateTime.nanoseconds.toString().padStart(9, "0") :
+      "";
 
     const messages = [];
 
@@ -98,6 +103,7 @@ export const rescheduleAlarm = onCall(async (request, context) => {
         alarmDate,
         ringOn,
         personalOffsetMinutes: personalOffsetMinutes.toString(),
+        sourceRevision,
       };
 
       let message;

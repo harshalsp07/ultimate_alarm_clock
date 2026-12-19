@@ -737,45 +737,55 @@ class Utils {
     final maxLookback = Duration(minutes: maxLookbackMinutes);
 
     for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
-      final candidateOccurrence = DateTime(
+      final first = DateTime(
         currentTime.year,
         currentTime.month,
         currentTime.day - dayOffset,
         alarmHour,
         alarmMinute,
       );
-      final elapsed = currentTime.difference(candidateOccurrence);
-      if (elapsed.isNegative || elapsed > maxLookback) {
-        continue;
-      }
-
-      bool isRingOnDateMatch = false;
-      if (parsedDate != null) {
-        final candidateUtc = DateTime.utc(
-          candidateOccurrence.year,
-          candidateOccurrence.month,
-          candidateOccurrence.day,
-        );
-        final parsedUtc = DateTime.utc(
-          parsedDate.year,
-          parsedDate.month,
-          parsedDate.day,
-        );
-        if ((alarm.ringOn || !hasRepeatDays) &&
-            parsedUtc.isAfter(candidateUtc)) {
+      final later = first.add(const Duration(hours: 1));
+      final candidates = later.year == first.year &&
+              later.month == first.month &&
+              later.day == first.day &&
+              later.hour == first.hour &&
+              later.minute == first.minute
+          ? [first, later]
+          : [first];
+      for (final candidateOccurrence in candidates) {
+        final elapsed = currentTime.difference(candidateOccurrence);
+        if (elapsed.isNegative || elapsed > maxLookback) {
           continue;
         }
-        isRingOnDateMatch = alarm.ringOn && candidateUtc == parsedUtc;
-      }
 
-      if (hasRepeatDays && !isRingOnDateMatch) {
-        final dayIndex = candidateOccurrence.weekday - 1;
-        if (dayIndex >= days.length || !days[dayIndex]) {
-          continue;
+        bool isRingOnDateMatch = false;
+        if (parsedDate != null) {
+          final candidateUtc = DateTime.utc(
+            candidateOccurrence.year,
+            candidateOccurrence.month,
+            candidateOccurrence.day,
+          );
+          final parsedUtc = DateTime.utc(
+            parsedDate.year,
+            parsedDate.month,
+            parsedDate.day,
+          );
+          if ((alarm.ringOn || !hasRepeatDays) &&
+              parsedUtc.isAfter(candidateUtc)) {
+            continue;
+          }
+          isRingOnDateMatch = alarm.ringOn && candidateUtc == parsedUtc;
         }
-      }
 
-      return elapsed;
+        if (hasRepeatDays && !isRingOnDateMatch) {
+          final dayIndex = candidateOccurrence.weekday - 1;
+          if (dayIndex >= days.length || !days[dayIndex]) {
+            continue;
+          }
+        }
+
+        return elapsed;
+      }
     }
 
     return null;
