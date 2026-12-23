@@ -4,7 +4,6 @@ import 'package:cloud_firestore/cloud_firestore.dart' as firestore;
 
 import 'package:isar/isar.dart';
 import 'package:ultimate_alarm_clock/app/data/models/user_model.dart';
-import 'package:ultimate_alarm_clock/app/utils/utils.dart';
 
 part 'alarm_model.g.dart';
 
@@ -139,63 +138,56 @@ class AlarmModel {
     required firestore.DocumentSnapshot documentSnapshot,
     required UserModel? user,
   }) {
-    final data = Map<String, dynamic>.from(
-      documentSnapshot.data() as Map<String, dynamic>,
-    );
+    final rawData = documentSnapshot.data();
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : <String, dynamic>{};
 
     // Making sure the alarms work with the offsets
-    isSharedAlarmEnabled = documentSnapshot['isSharedAlarmEnabled'];
-    
-    
-    final offsetDetailsRaw = documentSnapshot['offsetDetails'];
+    isSharedAlarmEnabled = _asBool(data['isSharedAlarmEnabled'], false);
+
+    final offsetDetailsRaw = data['offsetDetails'];
     if (offsetDetailsRaw is Map) {
-    
       final offsetDetailsMap = Map<String, dynamic>.from(offsetDetailsRaw);
-    
-      offsetDetails = offsetDetailsMap.entries.map((entry) {
-        final data = Map<String, dynamic>.from(entry.value);
-        data['userId'] = entry.key;
-        return data;
+      offsetDetails = offsetDetailsMap.entries
+          .where((entry) => entry.value is Map)
+          .map((entry) {
+        final entryData = Map<String, dynamic>.from(entry.value as Map);
+        entryData['userId'] = entry.key;
+        return entryData;
       }).toList();
     } else if (offsetDetailsRaw is List) {
-      
-      offsetDetails = (offsetDetailsRaw as List<dynamic>)
-    .map((item) => item as Map<String, dynamic>)
-    .toList();
+      offsetDetails = offsetDetailsRaw
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
     } else {
       offsetDetails = null;
     }
 
-    if (isSharedAlarmEnabled && user != null && offsetDetails?[user.id] != null) {
-      mainAlarmTime = _asString(data['alarmTime'], '00:00');
-      // Using offsetted time only if it is enabled
-      final userOffset = _asMap(offsetDetails?[user.id]);
-      final offsetDuration = _asInt(userOffset?['offsetDuration'], 0);
-      final offsettedTime = _asString(
-        userOffset?['offsettedTime'],
-        _asString(data['alarmTime'], '00:00'),
-      );
+    final baseAlarmTime = _asString(data['alarmTime'], '00:00');
+    mainAlarmTime = _asString(data['mainAlarmTime'], baseAlarmTime);
+    alarmTime = baseAlarmTime;
+    minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
 
-if (offsetDetails != null) {
-  final userOffset = offsetDetails!
-      .where((entry) => entry['userId'] == user.id)
-      .toList();
+    if (isSharedAlarmEnabled && user != null && offsetDetails != null) {
+      final matchingOffsets = offsetDetails!
+          .where((entry) => entry['userId'] == user.id)
+          .toList();
 
-  if (userOffset.isNotEmpty) {
-    final data = userOffset.first;
-
-    alarmTime = (data['offsetDuration'] != 0)
-        ? data['offsettedTime']
-        : documentSnapshot['alarmTime'];
-
-    minutesSinceMidnight = Utils.timeOfDayToInt(
-      Utils.stringToTimeOfDay(data['offsettedTime']),
-    );
-  }
-}
-    } else {
-      alarmTime = _asString(data['alarmTime'], '00:00');
-      minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
+      if (matchingOffsets.isNotEmpty) {
+        final offsetData = matchingOffsets.first;
+        final offsetDuration = _asInt(offsetData['offsetDuration'], 0);
+        final offsettedTime =
+            _asString(offsetData['offsettedTime'], baseAlarmTime);
+        if (offsetDuration != 0) {
+          final parsed = _parseHourMinute(offsettedTime);
+          if (parsed != null) {
+            alarmTime = offsettedTime.trim();
+            minutesSinceMidnight = parsed.$1 * 60 + parsed.$2;
+          }
+        }
+      }
     }
     snoozeDuration = _asInt(data['snoozeDuration'], 0);
     maxSnoozeCount = _asInt(data['maxSnoozeCount'], 3);
@@ -255,9 +247,8 @@ if (offsetDetails != null) {
     timezoneId = documentSnapshot['timezoneId'] ?? '';
     isTimezoneEnabled = documentSnapshot['isTimezoneEnabled'] ?? false;
     targetTimezoneOffset = documentSnapshot['targetTimezoneOffset'] ?? 0;
-    // Handle smartControlCombinationType field safely
-    final data = documentSnapshot.data() as Map<String, dynamic>?;
-    smartControlCombinationType = data?['smartControlCombinationType'] ?? 0;
+    smartControlCombinationType =
+        _asInt(data['smartControlCombinationType'], 0);
   }
 
   AlarmModel fromMapSQFlite(Map<String, dynamic> map) {
@@ -390,6 +381,7 @@ if (offsetDetails != null) {
   }
 
   AlarmModel.fromMap(Map<String, dynamic> alarmData) {
+    final data = alarmData;
     // Making sure the alarms work with the offsets
     mainAlarmTime = alarmData['alarmTime'];
     snoozeDuration = alarmData['snoozeDuration'];
@@ -595,10 +587,17 @@ if (offsetDetails != null) {
     return [];
   }
 
-  static Map<String, dynamic>? _asMap(dynamic value) {
-    if (value is Map) {
-      return Map<String, dynamic>.from(value);
+  static (int, int)? _parseHourMinute(String time) {
+    final parts = time.trim().split(':');
+    if (parts.length != 2 && parts.length != 3) return null;
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+    if (hour == null || minute == null) return null;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    if (parts.length == 3) {
+      final second = int.tryParse(parts[2]);
+      if (second == null || second < 0 || second > 59) return null;
     }
-    return null;
+    return (hour, minute);
   }
 }
