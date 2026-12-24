@@ -30,17 +30,64 @@ class SplashScreenController extends GetxController {
     return latestAlarm;
   }
 
-  getNextAlarm() async {
-    UserModel? _userModel = await SecureStorageProvider().retrieveUserModel();
-    AlarmModel _alarmRecord = homeController.genFakeAlarmModel();
-    AlarmModel isarLatestAlarm =
-        await IsarDb.getLatestAlarm(_alarmRecord, true);
-    AlarmModel firestoreLatestAlarm =
-        await FirestoreDb.getLatestAlarm(_userModel, _alarmRecord, true);
-    AlarmModel latestAlarm =
-        Utils.getFirstScheduledAlarm(isarLatestAlarm, firestoreLatestAlarm);
-    debugPrint('LATEST : ${latestAlarm.alarmTime}');
+  Future<(AlarmModel, DateTime?)> _selectNextAlarmWithOccurrence() async {
+    final userModel = await SecureStorageProvider().retrieveUserModel();
+    final sharedNow = DateTime.now();
+    final firestoreLatestAlarm = await FirestoreDb.getLatestAlarm(
+      userModel,
+      homeController.genFakeAlarmModel(),
+      true,
+      now: sharedNow,
+    );
+    final localNow = DateTime.now();
+    final isarLatestAlarm = await IsarDb.getLatestAlarm(
+      homeController.genFakeAlarmModel(),
+      true,
+      now: localNow,
+    );
 
+    final sharedValid = firestoreLatestAlarm.isEnabled &&
+        firestoreLatestAlarm.minutesSinceMidnight >= 0 &&
+        firestoreLatestAlarm.isSharedAlarmEnabled;
+    final localValid = isarLatestAlarm.isEnabled &&
+        isarLatestAlarm.minutesSinceMidnight >= 0;
+
+    final sharedOccurrence = sharedValid
+        ? Utils.getNextOccurrenceDateTime(
+            firestoreLatestAlarm,
+            now: sharedNow,
+            treatCurrentMinuteAsPassed: true,
+          )
+        : null;
+    final localOccurrence = localValid
+        ? Utils.getNextOccurrenceDateTime(
+            isarLatestAlarm,
+            now: localNow,
+            treatCurrentMinuteAsPassed: true,
+          )
+        : null;
+
+    if (localOccurrence != null && sharedOccurrence != null) {
+      return !sharedOccurrence.isBefore(localOccurrence)
+          ? (isarLatestAlarm, localOccurrence)
+          : (firestoreLatestAlarm, sharedOccurrence);
+    }
+    if (localOccurrence != null) {
+      return (isarLatestAlarm, localOccurrence);
+    }
+    if (sharedOccurrence != null) {
+      return (firestoreLatestAlarm, sharedOccurrence);
+    }
+
+    final fallback = homeController.genFakeAlarmModel()
+      ..minutesSinceMidnight = -1
+      ..isEnabled = false;
+    return (fallback, null);
+  }
+
+  getNextAlarm() async {
+    final (latestAlarm, _) = await _selectNextAlarmWithOccurrence();
+    debugPrint('LATEST : ${latestAlarm.alarmTime}');
     return latestAlarm;
   }
 
@@ -181,36 +228,52 @@ class SplashScreenController extends GetxController {
                 }
               }
 
-              AlarmModel latestAlarm = await getNextAlarm();
+              var (latestAlarm, nextOccurrence) =
+                  await _selectNextAlarmWithOccurrence();
+              if (nextOccurrence != null &&
+                  !nextOccurrence.isAfter(DateTime.now())) {
+                (latestAlarm, nextOccurrence) =
+                    await _selectNextAlarmWithOccurrence();
+              }
 
-              TimeOfDay latestAlarmTimeOfDay =
-                  Utils.stringToTimeOfDay(latestAlarm.alarmTime);
-// This condition will never satisfy because this will only occur if fake mode
-// is returned as latest alarm
-              if (latestAlarm.isEnabled == false) {
-                debugPrint('STOPPED IF CONDITION with latest = '
-                    '${latestAlarmTimeOfDay.toString()} and ');
-                await alarmChannel.invokeMethod('cancelAllScheduledAlarms');
+              final intervaltoAlarm = nextOccurrence
+                  ?.difference(DateTime.now())
+                  .inMilliseconds;
+
+              if (!latestAlarm.isEnabled ||
+                  latestAlarm.minutesSinceMidnight < 0 ||
+                  nextOccurrence == null ||
+                  intervaltoAlarm == null ||
+                  intervaltoAlarm <= 0) {
+                debugPrint('No valid upcoming alarm to schedule');
+                try {
+                  await alarmChannel.invokeMethod('cancelAllAlarms');
+                } on PlatformException catch (e) {
+                  debugPrint('Failed to cancel alarms: ${e.message}');
+                }
               } else {
-                int intervaltoAlarm = Utils.getMillisecondsToAlarm(
-                  DateTime.now(),
-                  Utils.timeOfDayToDateTime(latestAlarmTimeOfDay),
-                );
-
                 try {
                   await alarmChannel.invokeMethod('scheduleAlarm', {
                     'isSharedAlarm': latestAlarm.isSharedAlarmEnabled,
                     'isActivityEnabled': latestAlarm.isActivityEnabled,
                     'isLocationEnabled': latestAlarm.isLocationEnabled,
-                    'locationConditionType': latestAlarm.locationConditionType,
+                    'locationConditionType':
+                        latestAlarm.locationConditionType,
                     'isWeatherEnabled': latestAlarm.isWeatherEnabled,
                     'weatherConditionType': latestAlarm.weatherConditionType,
                     'intervalToAlarm': intervaltoAlarm,
+                    'triggerAtMillis': nextOccurrence.millisecondsSinceEpoch,
+                    'alarmTime': latestAlarm.alarmTime,
+                    if (latestAlarm.isSharedAlarmEnabled)
+                      'days': Utils.encodeNativeRepeatDays(latestAlarm),
                     'location': latestAlarm.location,
                     'weatherTypes': jsonEncode(latestAlarm.weatherTypes),
-                    'smartControlCombinationType': latestAlarm.smartControlCombinationType,
+                    'alarmID': latestAlarm.isSharedAlarmEnabled
+                        ? (latestAlarm.firestoreId ?? '')
+                        : latestAlarm.alarmID,
+                    'smartControlCombinationType':
+                        latestAlarm.smartControlCombinationType,
                   });
-
 
                   print("Scheduled...");
                 } on PlatformException catch (e) {

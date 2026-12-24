@@ -179,9 +179,71 @@ void main() {
       expect(model.minutesSinceMidnight, 480);
       expect(model.smartControlCombinationType, 0);
     });
+
+    test('derives personal time from base time instead of stale offsettedTime',
+        () {
+      final data = _baseFirestoreData(
+        offsetDetails: {
+          'u1': {
+            'offsetDuration': 20,
+            'isOffsetBefore': true,
+            'offsettedTime': '23:50', // stale from previous base 00:10
+          },
+        },
+      )
+        ..['alarmTime'] = '01:00'
+        ..['minutesSinceMidnight'] = 60;
+
+      final model = AlarmModel.fromDocumentSnapshot(
+        documentSnapshot: _FakeDocumentSnapshot('doc-stale', data),
+        user: user,
+      );
+      expect(model.alarmTime, '00:40');
+      expect(model.minutesSinceMidnight, 40);
+      expect(model.effectiveBaseAlarmTime, '01:00');
+      expect(model.effectiveUserOffsetMinutes, -20);
+    });
   });
 
   group('AlarmModel.fromMap', () {
+    test('toMap keeps shared base time on toggle and preserves explicit edits',
+        () {
+      final data = _baseFirestoreData(
+        offsetDetails: {
+          'u1': {
+            'offsetDuration': 20,
+            'isOffsetBefore': true,
+            'offsettedTime': '07:40',
+          },
+        },
+      );
+      final personalized = AlarmModel.fromDocumentSnapshot(
+        documentSnapshot: _FakeDocumentSnapshot('doc-toggle', data),
+        user: user,
+      );
+      expect(personalized.alarmTime, '07:40');
+      expect(personalized.minutesSinceMidnight, 460);
+
+      personalized.isEnabled = false;
+      final toggledMap = AlarmModel.toMap(personalized);
+      expect(toggledMap['alarmTime'], '08:00');
+      expect(toggledMap['minutesSinceMidnight'], 480);
+      expect(toggledMap['isEnabled'], isFalse);
+
+      // Direct mutation to base time is preserved in serialization.
+      personalized.alarmTime = '09:15';
+      personalized.minutesSinceMidnight = 555;
+      final editedMap = AlarmModel.toMap(personalized);
+      expect(editedMap['alarmTime'], '09:15');
+      expect(editedMap['minutesSinceMidnight'], 555);
+      expect(personalized.effectiveUserOffsetMinutes, 0);
+
+      // Freshly constructed AlarmModel writes its explicit time directly.
+      final fresh = AlarmModel.fromMap(editedMap);
+      expect(AlarmModel.toMap(fresh)['alarmTime'], '09:15');
+      expect(AlarmModel.toMap(fresh)['minutesSinceMidnight'], 555);
+    });
+
     test('round-trips from toMap', () {
       final source = AlarmModel.fromDocumentSnapshot(
         documentSnapshot: _FakeDocumentSnapshot(

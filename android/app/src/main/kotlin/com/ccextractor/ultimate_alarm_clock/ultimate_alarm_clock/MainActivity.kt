@@ -60,6 +60,17 @@ class MainActivity : FlutterActivity() {
         const val REQUEST_CODE_SHARED_ALARM = 102
         const val REQUEST_CODE_LOCAL_ACTIVITY = 201
         const val REQUEST_CODE_SHARED_ACTIVITY = 202
+
+        private var lastScheduledLocalSignature: String = ""
+        private var lastScheduledSharedSignature: String = ""
+
+        fun clearLocalScheduleTracking() {
+            lastScheduledLocalSignature = ""
+        }
+
+        fun clearSharedScheduleTracking() {
+            lastScheduledSharedSignature = ""
+        }
     }
     
     private var timerNotification: TimerNotification? = null
@@ -203,12 +214,35 @@ class MainActivity : FlutterActivity() {
                 val isWeatherEnabled = call.argument<Boolean>("isWeatherEnabled") ?: false
                 val weatherConditionType = call.argument<Int>("weatherConditionType") ?: 2
                 val intervalToAlarm = call.argument<Number>("intervalToAlarm")?.toLong() ?: 0L
+                val requestedTriggerAtMillis = call.argument<Number>("triggerAtMillis")?.toLong()
+                val requestedAlarmTime = call.argument<String>("alarmTime")
+                val sharedDays = call.argument<String>("days")
                 val weatherTypes = call.argument<String>("weatherTypes") ?: "[]"
                 val alarmID = call.argument<String>("alarmID") ?: ""
                 val smartControlCombinationType = call.argument<Int>("smartControlCombinationType") ?: 0
+                val triggerTimeMillis = if (requestedTriggerAtMillis != null && requestedTriggerAtMillis > 0L) {
+                    requestedTriggerAtMillis
+                } else {
+                    System.currentTimeMillis() + intervalToAlarm
+                }
+                val alarmType = if (isSharedAlarm) "shared" else "local"
+                val scheduleSignature = listOf(
+                    alarmType,
+                    alarmID,
+                    triggerTimeMillis.toString(),
+                    requestedAlarmTime ?: "",
+                    sharedDays ?: "",
+                    isActivityEnabled.toString(),
+                    isLocationEnabled.toString(),
+                    location,
+                    locationConditionType.toString(),
+                    isWeatherEnabled.toString(),
+                    weatherTypes,
+                    weatherConditionType.toString(),
+                    smartControlCombinationType.toString()
+                ).joinToString("|")
                 
-                // Only cancel existing alarms if we're scheduling a new alarm with a different time
-                // Check if there's already an alarm scheduled for this exact time
+                // Only cancel existing alarms if we're scheduling a new alarm with a different signature
                 val requestCode = if (isSharedAlarm) REQUEST_CODE_SHARED_ALARM else REQUEST_CODE_LOCAL_ALARM
                 val existingIntent = Intent(this, AlarmReceiver::class.java).apply {
                     if (isSharedAlarm) {
@@ -223,20 +257,24 @@ class MainActivity : FlutterActivity() {
                     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
                 )
                 
+                val lastSlotSignature = if (isSharedAlarm) {
+                    lastScheduledSharedSignature
+                } else {
+                    lastScheduledLocalSignature
+                }
+
                 // Only cancel if there's an existing alarm and we need to replace it
                 if (existingPendingIntent != null) {
-                    val triggerTimeMillis = System.currentTimeMillis() + intervalToAlarm
-                    val alarmType = if (isSharedAlarm) "shared" else "local"
-                    
-                    // Check if this is truly a different alarm (different time or different ID)
-                    if (triggerTimeMillis != lastScheduledAlarmTime || alarmType != lastScheduledAlarmType) {
+                    if (scheduleSignature != lastSlotSignature) {
                         println("CANCELING EXISTING $alarmType ALARM TO REPLACE WITH NEW ONE")
                         if (isSharedAlarm) {
                             cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
-                            cancelAlarm(REQUEST_CODE_SHARED_ACTIVITY, true)
+                            cancelActivityMonitor(REQUEST_CODE_SHARED_ACTIVITY, true)
+                            clearSharedScheduleTracking()
                         } else {
                             cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
-                            cancelAlarm(REQUEST_CODE_LOCAL_ACTIVITY, false)
+                            cancelActivityMonitor(REQUEST_CODE_LOCAL_ACTIVITY, false)
+                            clearLocalScheduleTracking()
                         }
                     } else {
                         println("SKIPPING CANCELLATION - SAME ALARM ALREADY SCHEDULED")
@@ -245,9 +283,41 @@ class MainActivity : FlutterActivity() {
                     }
                 } else {
                     println("NO EXISTING ALARM FOUND - PROCEEDING WITH SCHEDULING")
+                    if (!isActivityEnabled) {
+                        cancelActivityMonitor(
+                            if (isSharedAlarm) REQUEST_CODE_SHARED_ACTIVITY else REQUEST_CODE_LOCAL_ACTIVITY,
+                            isSharedAlarm
+                        )
+                    }
                 }
 
-                // Store alarm data for persistence across reboots
+                val effectiveInterval = (triggerTimeMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+                val armed = AlarmUtils.scheduleAlarm(
+                    context,
+                    effectiveInterval,
+                    if (isActivityEnabled) 1 else 0,
+                    if (isLocationEnabled) 1 else 0,
+                    location,
+                    locationConditionType,
+                    if (isWeatherEnabled) 1 else 0,
+                    weatherTypes,
+                    weatherConditionType,
+                    isSharedAlarm,
+                    alarmID,
+                    smartControlCombinationType
+                )
+
+                if (!armed) {
+                    if (isSharedAlarm) {
+                        clearSharedScheduleTracking()
+                    } else {
+                        clearLocalScheduleTracking()
+                    }
+                    result.error("SCHEDULE_FAILED", "Failed to schedule $alarmType alarm", null)
+                    return@setMethodCallHandler
+                }
+
+                // Store alarm data for persistence across reboots only after arming succeeds
                 val sharedPreferences = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                 val editor = sharedPreferences.edit()
                 
@@ -255,12 +325,22 @@ class MainActivity : FlutterActivity() {
                     editor.putBoolean("flutter.has_active_shared_alarm", true)
                     editor.putString("flutter.shared_alarm_id", alarmID)
                     
-                    // Calculate and store alarm time
-                    val calendar = Calendar.getInstance()
-                    calendar.timeInMillis = System.currentTimeMillis() + intervalToAlarm
-                    val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-                    val alarmTime = timeFormat.format(calendar.time)
+                    // Store explicit alarm time when provided, otherwise format the trigger timestamp
+                    val alarmTime = if (!requestedAlarmTime.isNullOrBlank()) {
+                        requestedAlarmTime
+                    } else {
+                        val calendar = Calendar.getInstance()
+                        calendar.timeInMillis = triggerTimeMillis
+                        val timeFormat = SimpleDateFormat("HH:mm", Locale.US)
+                        timeFormat.format(calendar.time)
+                    }
                     editor.putString("flutter.shared_alarm_time", alarmTime)
+                    editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerTimeMillis)
+                    if (!sharedDays.isNullOrBlank()) {
+                        editor.putString("flutter.shared_alarm_days", sharedDays)
+                    } else {
+                        editor.remove("flutter.shared_alarm_days")
+                    }
                     
                     // Store alarm configuration
                     editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
@@ -283,24 +363,14 @@ class MainActivity : FlutterActivity() {
                 
                 editor.apply()
 
-                AlarmUtils.scheduleAlarm(
-                    context,
-                    intervalToAlarm,
-                    if (isActivityEnabled) 1 else 0,
-                    if (isLocationEnabled) 1 else 0,
-                    location,
-                    locationConditionType,
-                    if (isWeatherEnabled) 1 else 0,
-                    weatherTypes,
-                    weatherConditionType,
-                    isSharedAlarm,
-                    alarmID,
-                    smartControlCombinationType
-                )
-
                 // Update tracking variables to prevent unnecessary cancellations
-                lastScheduledAlarmTime = System.currentTimeMillis() + intervalToAlarm
-                lastScheduledAlarmType = if (isSharedAlarm) "shared" else "local"
+                lastScheduledAlarmTime = triggerTimeMillis
+                lastScheduledAlarmType = alarmType
+                if (isSharedAlarm) {
+                    lastScheduledSharedSignature = scheduleSignature
+                } else {
+                    lastScheduledLocalSignature = scheduleSignature
+                }
 
                 result.success("Alarm scheduled")
             } else if (call.method == "setAlarmWindowFlags") {
@@ -354,8 +424,17 @@ class MainActivity : FlutterActivity() {
                 
                 println("FLUTTER CALLED CANCEL ALARM BY ID: $alarmID, isShared: $isSharedAlarm")
                 
-                // Use AlarmUtils to cancel specific alarm
+                // Use AlarmUtils to cancel specific alarm and clear native tracking
                 AlarmUtils.cancelAlarmById(context, alarmID, isSharedAlarm)
+                cancelActivityMonitor(
+                    if (isSharedAlarm) REQUEST_CODE_SHARED_ACTIVITY else REQUEST_CODE_LOCAL_ACTIVITY,
+                    isSharedAlarm
+                )
+                if (isSharedAlarm) {
+                    clearSharedScheduleTracking()
+                } else {
+                    clearLocalScheduleTracking()
+                }
                 
                 result.success("Alarm canceled by ID")
             } else if (call.method == "updateSharedAlarmCache") {
@@ -363,6 +442,8 @@ class MainActivity : FlutterActivity() {
                 val alarmTime = call.argument<String>("alarmTime") ?: ""
                 val alarmID = call.argument<String>("alarmID") ?: ""
                 val intervalToAlarm = call.argument<Number>("intervalToAlarm")?.toLong() ?: 0L
+                val triggerAtMillis = call.argument<Number>("triggerAtMillis")?.toLong()
+                val sharedDays = call.argument<String>("days")
                 val isActivityEnabled = call.argument<Boolean>("isActivityEnabled") ?: false
                 val isLocationEnabled = call.argument<Boolean>("isLocationEnabled") ?: false
                 val location = call.argument<String>("location") ?: "0.0,0.0"
@@ -378,6 +459,21 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", true)
                 editor.putString("flutter.shared_alarm_time", alarmTime)
                 editor.putString("flutter.shared_alarm_id", alarmID)
+                if (triggerAtMillis != null && triggerAtMillis > 0L) {
+                    editor.putLong("flutter.shared_alarm_trigger_at_ms", triggerAtMillis)
+                } else if (intervalToAlarm > 0L) {
+                    editor.putLong(
+                        "flutter.shared_alarm_trigger_at_ms",
+                        System.currentTimeMillis() + intervalToAlarm
+                    )
+                } else {
+                    editor.remove("flutter.shared_alarm_trigger_at_ms")
+                }
+                if (!sharedDays.isNullOrBlank()) {
+                    editor.putString("flutter.shared_alarm_days", sharedDays)
+                } else {
+                    editor.remove("flutter.shared_alarm_days")
+                }
                 editor.putInt("flutter.shared_alarm_activity", if (isActivityEnabled) 1 else 0)
                 editor.putInt("flutter.shared_alarm_location", if (isLocationEnabled) 1 else 0)
                 editor.putString("flutter.shared_alarm_location_data", location)
@@ -396,6 +492,8 @@ class MainActivity : FlutterActivity() {
                 editor.putBoolean("flutter.has_active_shared_alarm", false)
                 editor.remove("flutter.shared_alarm_time")
                 editor.remove("flutter.shared_alarm_id")
+                editor.remove("flutter.shared_alarm_trigger_at_ms")
+                editor.remove("flutter.shared_alarm_days")
                 editor.remove("flutter.shared_alarm_activity")
                 editor.remove("flutter.shared_alarm_location")
                 editor.remove("flutter.shared_alarm_location_data")
@@ -472,14 +570,16 @@ class MainActivity : FlutterActivity() {
         
         cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
         cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
-        cancelAlarm(REQUEST_CODE_LOCAL_ACTIVITY, false)
-        cancelAlarm(REQUEST_CODE_SHARED_ACTIVITY, true)
+        cancelActivityMonitor(REQUEST_CODE_LOCAL_ACTIVITY, false)
+        cancelActivityMonitor(REQUEST_CODE_SHARED_ACTIVITY, true)
         
         
         clearSharedAlarmData()
         
         lastScheduledAlarmTime = 0
         lastScheduledAlarmType = ""
+        clearLocalScheduleTracking()
+        clearSharedScheduleTracking()
         
         Log.d("MainActivity", "All alarms canceled")
     }
@@ -489,8 +589,13 @@ class MainActivity : FlutterActivity() {
         
         if (isShared) {
             cancelAlarm(REQUEST_CODE_SHARED_ALARM, true)
-            cancelAlarm(REQUEST_CODE_SHARED_ACTIVITY, true)
+            cancelActivityMonitor(REQUEST_CODE_SHARED_ACTIVITY, true)
             clearSharedAlarmData() // Clear shared alarm data since it just rang
+            clearSharedScheduleTracking()
+            if (lastScheduledAlarmType == "shared") {
+                lastScheduledAlarmTime = 0
+                lastScheduledAlarmType = ""
+            }
             Log.d("MainActivity", "Shared alarm canceled - Local alarms should be preserved")
             
             
@@ -512,7 +617,12 @@ class MainActivity : FlutterActivity() {
         } else {
             // Cancel only the local alarm that just rang
             cancelAlarm(REQUEST_CODE_LOCAL_ALARM, false)
-            cancelAlarm(REQUEST_CODE_LOCAL_ACTIVITY, false)
+            cancelActivityMonitor(REQUEST_CODE_LOCAL_ACTIVITY, false)
+            clearLocalScheduleTracking()
+            if (lastScheduledAlarmType == "local") {
+                lastScheduledAlarmTime = 0
+                lastScheduledAlarmType = ""
+            }
             Log.d("MainActivity", "Local alarm canceled - Shared alarms should be preserved")
             
             
@@ -542,6 +652,8 @@ class MainActivity : FlutterActivity() {
         editor.putBoolean("flutter.has_active_shared_alarm", false)
         editor.remove("flutter.shared_alarm_time")
         editor.remove("flutter.shared_alarm_id")
+        editor.remove("flutter.shared_alarm_trigger_at_ms")
+        editor.remove("flutter.shared_alarm_days")
         editor.remove("flutter.shared_alarm_activity")
         editor.remove("flutter.shared_alarm_location")
         editor.remove("flutter.shared_alarm_location_data")
@@ -552,6 +664,29 @@ class MainActivity : FlutterActivity() {
         Log.d("MainActivity", "Cleared shared alarm data")
     }
     
+    private fun cancelActivityMonitor(requestCode: Int, isShared: Boolean) {
+        val monitorIntent = Intent(this, ScreenMonitorService::class.java).apply {
+            if (isShared) {
+                putExtra("isSharedAlarm", true)
+            }
+        }
+        val monitorPendingIntent = PendingIntent.getService(
+            this,
+            requestCode,
+            monitorIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
+        )
+        if (monitorPendingIntent != null) {
+            try {
+                alarmManager?.cancel(monitorPendingIntent)
+                monitorPendingIntent.cancel()
+                Log.d("MainActivity", "Canceled activity monitor with request code: $requestCode")
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error canceling activity monitor: ${e.message}")
+            }
+        }
+    }
+
     private fun cancelAlarm(requestCode: Int, isShared: Boolean) {
         Log.d("MainActivity", "Attempting to cancel alarm with request code: $requestCode, isShared: $isShared")
         val logdbHelper = LogDatabaseHelper(this)

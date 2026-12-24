@@ -30,9 +30,11 @@ object AlarmUtils {
         isShared: Boolean = false,
         alarmID: String = "",
         smartControlCombinationType: Int = 0
-    ) {
+    ): Boolean {
         val alarmType = if (isShared) "shared" else "local"
         val logdbHelper = LogDatabaseHelper(context)
+        var pendingIntent: PendingIntent? = null
+        var armed = false
         
         try {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -65,7 +67,7 @@ object AlarmUtils {
             
             Log.d("AlarmUtils", "Using request code $requestCode for $alarmType alarm")
         
-            val pendingIntent = PendingIntent.getBroadcast(
+            pendingIntent = PendingIntent.getBroadcast(
                 context,
                 requestCode,
                 intent,
@@ -85,6 +87,7 @@ object AlarmUtils {
                     pendingIntent
                 )
             }
+            armed = true
             
             Log.d("AlarmUtils", "$alarmType alarm successfully scheduled for ${Date(triggerAtMillis)}")
             
@@ -117,7 +120,11 @@ object AlarmUtils {
             if (isActivity == 1) {
                 scheduleActivityMonitoring(context, alarmManager, isShared, triggerAtMillis)
             }
+            return true
         } catch (e: Exception) {
+            if (!armed) {
+                pendingIntent?.cancel()
+            }
             Log.e("AlarmUtils", "Error scheduling $alarmType alarm: ${e.message}")
             
             // Main error log (NORMAL - always visible)
@@ -137,6 +144,7 @@ object AlarmUtils {
                 hasRung = 0,
                 alarmID = alarmID
             )
+            return armed
         }
     }
 
@@ -157,10 +165,13 @@ object AlarmUtils {
                 context,
                 requestCode,
                 intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_MUTABLE
             )
             
-            alarmManager.cancel(pendingIntent)
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
             
             Log.d("AlarmUtils", "Canceled $alarmType alarm with ID: $alarmID")
             

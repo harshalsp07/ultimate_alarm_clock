@@ -97,50 +97,75 @@ class NotificationsController extends GetxController {
   /// Schedules a shared alarm immediately after acceptance
   Future<void> scheduleAcceptedSharedAlarm(AlarmModel alarm) async {
     try {
-      // Calculate time to alarm
-      TimeOfDay alarmTimeOfDay = Utils.stringToTimeOfDay(alarm.alarmTime);
-      DateTime alarmDateTime = Utils.timeOfDayToDateTime(alarmTimeOfDay);
-      int intervalToAlarm = Utils.getMillisecondsToAlarm(DateTime.now(), alarmDateTime);
-      
-      if (intervalToAlarm <= 0) {
+      final now = DateTime.now();
+      final nextOccurrence = Utils.getNextOccurrenceDateTime(
+        alarm,
+        now: now,
+        treatCurrentMinuteAsPassed: true,
+      );
+      final intervalToAlarm =
+          nextOccurrence?.difference(now).inMilliseconds ?? 0;
+
+      if (nextOccurrence == null || intervalToAlarm <= 0) {
         debugPrint('⏰ Accepted shared alarm time is in the past, not scheduling: ${alarm.alarmTime}');
         return;
       }
-      
+
       debugPrint('📅 Scheduling accepted shared alarm: ${alarm.alarmTime} (${intervalToAlarm}ms from now)');
-      
+
       // Get the home controller to access the alarm channel
       final homeController = Get.find<HomeController>();
-      
-      // Schedule the alarm via native code
-      await homeController.alarmChannel.invokeMethod('scheduleAlarm', {
-        'isSharedAlarm': true,
-        'isActivityEnabled': alarm.isActivityEnabled,
-        'isLocationEnabled': alarm.isLocationEnabled,
-        'locationConditionType': alarm.locationConditionType,
-        'isWeatherEnabled': alarm.isWeatherEnabled,
-        'weatherConditionType': alarm.weatherConditionType,
-        'intervalToAlarm': intervalToAlarm,
-        'location': alarm.location,
-        'weatherTypes': jsonEncode(alarm.weatherTypes),
-        'alarmID': alarm.firestoreId ?? '',
-        'smartControlCombinationType': alarm.smartControlCombinationType,
-      });
-      
-      // Update the home controller's shared alarm cache
-      await homeController.updateSharedAlarmCache(alarm, intervalToAlarm);
-      
-      // Update tracking in home controller
-      homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';
-      homeController.lastScheduledAlarmTime = alarmTimeOfDay;
-      homeController.lastScheduledAlarmIsShared = true;
-      
+      final alarmTimeOfDay = TimeOfDay.fromDateTime(nextOccurrence);
+      final shouldReplaceSlot =
+          homeController.lastScheduledSharedOccurrence == null ||
+              !homeController.lastScheduledSharedOccurrence!
+                  .isBefore(nextOccurrence);
+
+      if (shouldReplaceSlot) {
+        // Schedule the alarm via native code
+        await homeController.alarmChannel.invokeMethod('scheduleAlarm', {
+          'isSharedAlarm': true,
+          'isActivityEnabled': alarm.isActivityEnabled,
+          'isLocationEnabled': alarm.isLocationEnabled,
+          'locationConditionType': alarm.locationConditionType,
+          'isWeatherEnabled': alarm.isWeatherEnabled,
+          'weatherConditionType': alarm.weatherConditionType,
+          'intervalToAlarm': intervalToAlarm,
+          'triggerAtMillis': nextOccurrence.millisecondsSinceEpoch,
+          'alarmTime': alarm.alarmTime,
+          'days': Utils.encodeNativeRepeatDays(alarm),
+          'location': alarm.location,
+          'weatherTypes': jsonEncode(alarm.weatherTypes),
+          'alarmID': alarm.firestoreId ?? '',
+          'smartControlCombinationType': alarm.smartControlCombinationType,
+        });
+
+        // Update the home controller's shared alarm cache
+        await homeController.updateSharedAlarmCache(alarm, nextOccurrence);
+
+        // Update tracking in home controller
+        homeController.lastScheduledAlarmId = alarm.firestoreId ?? '';
+        homeController.lastScheduledAlarmTime = alarmTimeOfDay;
+        homeController.lastScheduledSharedOccurrence = nextOccurrence;
+        homeController.lastScheduledAlarmIsShared = true;
+      } else {
+        homeController.refreshUpcomingAlarms();
+      }
+
       debugPrint('✅ Successfully scheduled accepted shared alarm: ${alarm.alarmTime}');
-      
+
+      final formattedTime = Utils.timeOfDayToString(alarmTimeOfDay);
+      final isToday = nextOccurrence.year == now.year &&
+          nextOccurrence.month == now.month &&
+          nextOccurrence.day == now.day;
+      final confirmationMessage = isToday
+          ? 'The alarm will ring at $formattedTime'
+          : 'The alarm will ring on ${Utils.getFormattedDate(nextOccurrence)} at $formattedTime';
+
       // Show confirmation to user
       Get.snackbar(
         'Shared Alarm Accepted! 🔔',
-        'The alarm will ring at ${alarm.alarmTime}',
+        confirmationMessage,
         snackPosition: SnackPosition.TOP,
         backgroundColor: Colors.green.withOpacity(0.9),
         colorText: Colors.white,

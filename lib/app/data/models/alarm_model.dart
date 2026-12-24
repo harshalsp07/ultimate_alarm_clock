@@ -72,6 +72,36 @@ class AlarmModel {
   late int smartControlCombinationType;
   @ignore
   List<Map>? offsetDetails;
+  @ignore
+  int _userOffsetMinutes = 0;
+  @ignore
+  String? _baseAlarmTime;
+  @ignore
+  int? _baseMinutesSinceMidnight;
+  @ignore
+  String? _personalizedAlarmTime;
+  @ignore
+  int? _personalizedMinutesSinceMidnight;
+
+  @ignore
+  int get effectiveUserOffsetMinutes {
+    if (_personalizedAlarmTime != null &&
+        alarmTime == _personalizedAlarmTime &&
+        minutesSinceMidnight == _personalizedMinutesSinceMidnight) {
+      return _userOffsetMinutes;
+    }
+    return 0;
+  }
+
+  @ignore
+  String? get effectiveBaseAlarmTime {
+    if (_baseAlarmTime != null &&
+        alarmTime == _personalizedAlarmTime &&
+        minutesSinceMidnight == _personalizedMinutesSinceMidnight) {
+      return _baseAlarmTime;
+    }
+    return null;
+  }
 
   AlarmModel(
       {required this.alarmTime,
@@ -165,10 +195,20 @@ class AlarmModel {
       offsetDetails = null;
     }
 
-    final baseAlarmTime = _asString(data['alarmTime'], '00:00');
-    mainAlarmTime = _asString(data['mainAlarmTime'], baseAlarmTime);
+    final rawAlarmTime = _asString(data['alarmTime'], '').trim();
+    final rawMainAlarmTime = _asString(data['mainAlarmTime'], '').trim();
+    final baseAlarmTime = rawAlarmTime.isNotEmpty
+        ? rawAlarmTime
+        : (rawMainAlarmTime.isNotEmpty ? rawMainAlarmTime : '00:00');
+    mainAlarmTime =
+        rawMainAlarmTime.isNotEmpty ? rawMainAlarmTime : baseAlarmTime;
+    final parsedBase = _parseHourMinute(baseAlarmTime);
+    final baseMinutes = _asInt(
+      data['minutesSinceMidnight'],
+      parsedBase != null ? parsedBase.$1 * 60 + parsedBase.$2 : 0,
+    );
     alarmTime = baseAlarmTime;
-    minutesSinceMidnight = _asInt(data['minutesSinceMidnight'], 0);
+    minutesSinceMidnight = baseMinutes;
 
     if (isSharedAlarmEnabled && user != null && offsetDetails != null) {
       final matchingOffsets = offsetDetails!
@@ -178,13 +218,51 @@ class AlarmModel {
       if (matchingOffsets.isNotEmpty) {
         final offsetData = matchingOffsets.first;
         final offsetDuration = _asInt(offsetData['offsetDuration'], 0);
-        final offsettedTime =
-            _asString(offsetData['offsettedTime'], baseAlarmTime);
-        if (offsetDuration != 0) {
-          final parsed = _parseHourMinute(offsettedTime);
-          if (parsed != null) {
-            alarmTime = offsettedTime.trim();
-            minutesSinceMidnight = parsed.$1 * 60 + parsed.$2;
+        if (offsetDuration > 0) {
+          if (offsetData.containsKey('isOffsetBefore') &&
+              offsetData['isOffsetBefore'] != null &&
+              parsedBase != null) {
+            final isOffsetBefore =
+                _asBool(offsetData['isOffsetBefore'], true);
+            final signedOffset =
+                isOffsetBefore ? -offsetDuration : offsetDuration;
+            final baseTotal = parsedBase.$1 * 60 + parsedBase.$2;
+            final personalTotal =
+                ((baseTotal + signedOffset) % 1440 + 1440) % 1440;
+            final hh = (personalTotal ~/ 60).toString().padLeft(2, '0');
+            final mm = (personalTotal % 60).toString().padLeft(2, '0');
+            alarmTime = '$hh:$mm';
+            minutesSinceMidnight = personalTotal;
+            _userOffsetMinutes = signedOffset;
+            _baseAlarmTime = baseAlarmTime;
+            _baseMinutesSinceMidnight = baseMinutes;
+            _personalizedAlarmTime = alarmTime;
+            _personalizedMinutesSinceMidnight = minutesSinceMidnight;
+          } else {
+            final offsettedTime =
+                _asString(offsetData['offsettedTime'], '').trim();
+            final parsed = _parseHourMinute(offsettedTime);
+            if (parsed != null) {
+              final personalTotal = parsed.$1 * 60 + parsed.$2;
+              alarmTime = offsettedTime;
+              minutesSinceMidnight = personalTotal;
+              if (parsedBase != null) {
+                final baseTotal = parsedBase.$1 * 60 + parsedBase.$2;
+                final beforeTotal =
+                    ((baseTotal - offsetDuration) % 1440 + 1440) % 1440;
+                final afterTotal =
+                    ((baseTotal + offsetDuration) % 1440 + 1440) % 1440;
+                if (personalTotal == beforeTotal) {
+                  _userOffsetMinutes = -offsetDuration;
+                } else if (personalTotal == afterTotal) {
+                  _userOffsetMinutes = offsetDuration;
+                }
+              }
+              _baseAlarmTime = baseAlarmTime;
+              _baseMinutesSinceMidnight = baseMinutes;
+              _personalizedAlarmTime = alarmTime;
+              _personalizedMinutesSinceMidnight = minutesSinceMidnight;
+            }
           }
         }
       }
@@ -457,6 +535,12 @@ class AlarmModel {
   }
 
   static Map<String, dynamic> toMap(AlarmModel alarmRecord) {
+    final restoreBaseTime = alarmRecord.isSharedAlarmEnabled &&
+        alarmRecord._baseAlarmTime != null &&
+        alarmRecord._baseMinutesSinceMidnight != null &&
+        alarmRecord.alarmTime == alarmRecord._personalizedAlarmTime &&
+        alarmRecord.minutesSinceMidnight ==
+            alarmRecord._personalizedMinutesSinceMidnight;
     final alarmMap = <String, dynamic>{
       'firestoreId': alarmRecord.firestoreId,
       'alarmID': alarmRecord.alarmID,
@@ -468,7 +552,8 @@ class AlarmModel {
       'ownerName': alarmRecord.ownerName,
       'sharedUserIds': alarmRecord.sharedUserIds,
       'days': alarmRecord.days,
-      'alarmTime': alarmRecord.alarmTime,
+      'alarmTime':
+          restoreBaseTime ? alarmRecord._baseAlarmTime : alarmRecord.alarmTime,
       'intervalToAlarm': alarmRecord.intervalToAlarm,
       'isEnabled': alarmRecord.isEnabled,
       'isActivityEnabled': alarmRecord.isActivityEnabled,
@@ -477,7 +562,9 @@ class AlarmModel {
       'weatherConditionType': alarmRecord.weatherConditionType,
       'activityConditionType': alarmRecord.activityConditionType,
       'activityInterval': alarmRecord.activityInterval,
-      'minutesSinceMidnight': alarmRecord.minutesSinceMidnight,
+      'minutesSinceMidnight': restoreBaseTime
+          ? alarmRecord._baseMinutesSinceMidnight
+          : alarmRecord.minutesSinceMidnight,
       'isLocationEnabled': alarmRecord.isLocationEnabled,
       'locationConditionType': alarmRecord.locationConditionType,
       'location': alarmRecord.location,
